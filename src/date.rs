@@ -8,6 +8,8 @@
 //! [proleptic Gregorian date]:
 //! https://html.spec.whatwg.org/commit-snapshots/cd8ac6f1bbf86dd0bd09ef75d27dacaebe7b4c1d/#proleptic-gregorian-date
 
+// TODO some error variants are XInvalid while others are InvalidX. Fix this.
+
 use crate::{
     num,
     slice::{self, i},
@@ -494,6 +496,7 @@ macro_rules! decode {
 }
 
 /// Errors thrown when parsing of a date fails (see [`decode`]).
+// TODO rename to `Error` since this module is "Date"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateError {
     YearMonth(YearMonthError),
