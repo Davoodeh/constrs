@@ -15,6 +15,206 @@ use crate::{
     slice::{self, i},
 };
 
+/// Errors thrown when parsing time (see [`time`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeError {
+    /// Expected at least 5 characters for `hh:mm` formation.
+    InputLen,
+    /// Expected an hour between 0..=23.
+    HourInvalid,
+    /// Expected a separator after hour.
+    HourSeparatorExpected,
+    /// Expected an hour between 0..=59.
+    MinuteInvalid,
+    /// Expected an minute between 0..=59.
+    SecondInvalid,
+    /// Expected a separator after minute.
+    MinuteSeparatorExpected,
+    /// Expected the dot and the decimal after seconds or the extra characters removed.
+    DecimalInvalid,
+    /// Expected a separator after second.
+    DecimalSeparatorExpected,
+}
+
+impl core::fmt::Display for TimeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InputLen => "expected at least 5 characters to form 'hh:mm'",
+            Self::HourInvalid => "expected an hour between 0 and 23 (inclusive)",
+            Self::HourSeparatorExpected => "expected a ':' after hour",
+            Self::MinuteInvalid => "expected a minute between 0 and 59 (inclusive)",
+            Self::SecondInvalid => "expected a second between 0 and 59 (inclusive)",
+            Self::MinuteSeparatorExpected => "expected a ':' after minute",
+            Self::DecimalInvalid => {
+                "expected the dot and the decimal or the extra characters removed"
+            }
+            Self::DecimalSeparatorExpected => "expected a '.' after second",
+        }
+        .fmt(f)
+    }
+}
+
+impl core::error::Error for TimeError {}
+
+/// Parse a [time] in shape of `hh:mm`, `hh:mm:ss` or `hh:mm:ss.rrrrr...`.
+///
+/// The following are guaranteed about the result:
+/// - Hour (0) is `0..=23` from the required `hh` component.
+/// - Minute (1) is `0..=59` from the required `mm` component.
+/// - Second (2) is `0..=59` from the optional `ss` (defaults to `0` if not given).
+/// - Decimal (3) is a valid decimal number from the optional `.rrr...` (defaults to `&[]` if not
+///   given).
+///
+/// # Examples
+///
+/// ```rust
+/// # use constrs::date::{time, TimeError::*};
+/// assert_eq!(time(b""),       Err(InputLen));
+/// assert_eq!(time(b"hhmm"),   Err(InputLen));
+/// assert_eq!(time(b"hh.mm"),  Err(HourInvalid));
+/// assert_eq!(time(b"0..mm"),  Err(HourInvalid));
+/// assert_eq!(time(b"24.mm"),  Err(HourInvalid));
+/// assert_eq!(time(b"30.mm"),  Err(HourInvalid));
+/// assert_eq!(time(b"23.mm"),  Err(HourSeparatorExpected));
+/// assert_eq!(time(b"23:mm"),  Err(MinuteInvalid));
+/// assert_eq!(time(b"23:60"),  Err(MinuteInvalid));
+/// assert_eq!(time(b"23:0a"),  Err(MinuteInvalid));
+/// assert_eq!(time(b"23:59"),  Ok((23, 59, 0, b"".as_slice())));
+/// assert_eq!(time(b"23:59R"), Err(MinuteSeparatorExpected));
+/// assert_eq!(time(b"23:59."), Err(MinuteSeparatorExpected));
+/// assert_eq!(time(b"23:59:"), Err(SecondInvalid));
+/// assert_eq!(time(b"23:59:0"),    Err(SecondInvalid));
+/// assert_eq!(time(b"23:59:60"),   Err(SecondInvalid)); // no leaps allowed
+/// assert_eq!(time(b"23:59:48"),   Ok((23, 59, 48, b"".as_slice())));
+/// assert_eq!(time(b"23:59:48."),  Err(DecimalInvalid));
+/// assert_eq!(time(b"23:59:48.a"), Err(DecimalInvalid));
+/// assert_eq!(time(b"23:59:48.3"), Ok((23, 59, 48, b"3".as_slice())));
+/// assert_eq!(time(b"23:59:48.999999999999999"), Ok((23, 59, 48, b"999999999999999".as_slice())));
+/// ```
+///
+/// [time]:
+/// https://html.spec.whatwg.org/commit-snapshots/cd8ac6f1bbf86dd0bd09ef75d27dacaebe7b4c1d/#parse-a-time-component
+pub const fn time(s: &[u8]) -> Result<(u8, u8, u8, &[u8]), TimeError> {
+    use TimeError::*;
+
+    if s.len() < 5 {
+        return Err(InputLen);
+    }
+
+    // parse `hh`
+    let Some(hour @ ..=23) = num::u8::exact_prefix(s, 10, 2) else {
+        return Err(HourInvalid);
+    };
+    // parse `hh:`
+    if s[2] != b':' {
+        return Err(HourSeparatorExpected);
+    };
+
+    // parse `hh:mm`
+    let Some(minute @ ..=59) = num::u8::exact_prefix_at(s, 10, 3, 2) else {
+        return Err(MinuteInvalid);
+    };
+
+    let second = 0;
+    let decimal: &[u8] = &[];
+
+    match slice::get(s, 5) {
+        Some(&b':') => {}
+        Some(_) => return Err(MinuteSeparatorExpected),
+        None => return Ok((hour, minute, second, decimal)),
+    }
+
+    let Some(second @ ..=59) = num::u8::exact_prefix_at(s, 10, 6, 2) else {
+        return Err(SecondInvalid);
+    };
+
+    match slice::get(s, 8) {
+        Some(&b'.') => {}
+        Some(_) => return Err(DecimalSeparatorExpected),
+        None => return Ok((hour, minute, second, decimal)),
+    }
+
+    let decimal = i!(s[9..]);
+    if decimal.is_empty() || decimal.len() != num::prefix_len(decimal, 10) {
+        return Err(DecimalInvalid);
+    };
+
+    Ok((hour, minute, second, decimal))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateTimeError {
+    /// Errors thrown when parsing the date.
+    Date(DateError),
+    /// Thrown when the separator between date and time components is invalid or missing.
+    SeparatorInvalid,
+    /// Errors thrown when parsing the time.
+    Time(TimeError),
+}
+
+impl core::fmt::Display for DateTimeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Date(e) => write!(f, "{e}"),
+            Self::Time(e) => write!(f, "{e}"),
+            Self::SeparatorInvalid => "invalid separator between date and time".fmt(f),
+        }
+    }
+}
+
+impl From<DateError> for DateTimeError {
+    fn from(value: DateError) -> Self {
+        Self::Date(value)
+    }
+}
+
+impl From<TimeError> for DateTimeError {
+    fn from(value: TimeError) -> Self {
+        Self::Time(value)
+    }
+}
+
+impl core::error::Error for DateTimeError {}
+
+type DateTime<T> = (T, u8, u8, u8, u8, u8, T);
+
+macro_rules! local_datetime {
+    ($s:expr, $seps:pat) => {{
+        let s = $s;
+        let (year, mon, day, date_len) = match prefix(s) {
+            Ok(v) => v,
+            Err(e) => return Err(DateTimeError::Date(e)),
+        };
+
+        let Some($seps) = slice::get(s, date_len) else {
+            return Err(DateTimeError::SeparatorInvalid);
+        };
+
+        let (hour, min, sec, dec) = match time(i!(s[(date_len + 1)..])) {
+            Ok(v) => v,
+            Err(e) => return Err(DateTimeError::Time(e)),
+        };
+
+        Ok((year, mon, day, hour, min, sec, dec))
+    }};
+}
+
+/// Return date ([`decode`]) and [`time`] separated by a "T" or " " (Space).
+///
+/// This is the parser from
+/// <https://html.spec.whatwg.org/commit-snapshots/cd8ac6f1bbf86dd0bd09ef75d27dacaebe7b4c1d/#valid-local-date-and-time-string>.
+pub const fn datetime_loose(s: &[u8]) -> Result<DateTime<&[u8]>, DateTimeError> {
+    local_datetime!(s, &b' ' | &b'T')
+}
+
+/// Return date ([`decode`]) and [`time`] separated by a "T".
+///
+/// This is the parser from
+/// <https://html.spec.whatwg.org/commit-snapshots/cd8ac6f1bbf86dd0bd09ef75d27dacaebe7b4c1d/#valid-normalised-local-date-and-time-string>.
+pub const fn datetime(s: &[u8]) -> Result<DateTime<&[u8]>, DateTimeError> {
+    local_datetime!(s, &b'T')
+}
+
 /// Parse a year with optional zero prefix of any length larger than 0 and with at least 4 digits.
 ///
 /// This is the common year parser between different types of dates. The rest of the string is

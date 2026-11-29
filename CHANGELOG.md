@@ -19,6 +19,7 @@
 - `num::exact(_prefix)?` functions.
 - `num::*::*at` functions: `num::(prefix_)?at`, `num::exact_(prefix_)?at` and
   `num::strict_(prefix_)?at`.
+- `date::(date)?time` and `date::datetime_loose`.
 
 # `0.1.4`
 
