@@ -315,7 +315,7 @@ pub mod v4 {
                 $radix:literal,
                 |$valid:ident $(: u8)?| $expr:expr $(,)?
             ) => {
-                match num::u8::decode(i!(s[($skip)..]), $radix) {
+                match num::u8::at(s, $radix, $skip) {
                     Some($valid) => $expr,
                     None => {
                         let mut i = $skip;

@@ -30,7 +30,7 @@ pub const fn prefix(s: &[u8]) -> Option<u8> {
     if s.len() < BYTES || s[0] != b'%' {
         return None;
     }
-    num::u8::strict(i!(s[1..3]), 16)
+    num::u8::exact_prefix_at(s, 16, 1, 2)
 }
 
 /// Search for the first substring that matches `%[0-9a-fA-F]{2}` and also decode it.
