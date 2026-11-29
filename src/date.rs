@@ -8,7 +8,10 @@
 //! [proleptic Gregorian date]:
 //! https://html.spec.whatwg.org/commit-snapshots/cd8ac6f1bbf86dd0bd09ef75d27dacaebe7b4c1d/#proleptic-gregorian-date
 
-use crate::{num, slice::i};
+use crate::{
+    num,
+    slice::{self, i},
+};
 
 /// Parse a year with optional zero prefix of any length larger than 0 and with at least 4 digits.
 ///
@@ -146,11 +149,10 @@ pub const FULL_MOON_ORDINALS: [u16; 12] = [31, 59, 90, 120, 151, 181, 212, 243, 
 /// assert_eq!(ordinal_non_leap(12, 31), 365);
 /// ```
 pub const fn ordinal_non_leap(month: u8, day: u8) -> u16 {
-    if month < 1 || month > 12 {
+    let month @ 1..=12 = month else {
         return 0; // invalid month
-    }
-    let days_of_month = days_in_month_non_leap(month);
-    if days_of_month < day {
+    };
+    if days_in_month_non_leap(month) < day {
         return 0; // invalid day of month
     }
     if month == 1 {
@@ -192,9 +194,9 @@ pub const fn ordinal(year: &[u8], month: u8, day: u8) -> u16 {
 /// assert_eq!(ordinal_non_leap(12, 31), ordinal_last_non_leap(12));
 /// ```
 pub const fn ordinal_last_non_leap(month: u8) -> u16 {
-    if month < 1 || month > 12 {
+    let month @ 1..=12 = month else {
         return 0; // invalid month
-    }
+    };
     FULL_MOON_ORDINALS[(month - 1) as usize]
 }
 
@@ -280,26 +282,20 @@ macro_rules! year_week_prefix {
             return Err(YearWeekError::YearInvalid);
         };
 
-        // skip the dash and 'W' (the length was already checked)
+        // check '-W' (length already checked)
         if s[year_len] != b'-' || s[year_len + 1] != b'W' {
             return Err(YearWeekError::DashWExpected);
         }
-        let s = i!(s[(year_len + 2)..]);
 
-        // exactly two digits for the month is required.
-        if s.len() < 2 {
-            return Err(YearWeekError::WeekInvalid);
-        }
-
-        // do not go till the end of the text, only the next two digits matter
-        let Some(week @ 1..=53) = num::u8::decode(i!(s[..2]), 10) else {
+        // check exactly two digits after 'W'
+        let Some(week @ 1..=53) = num::u8::exact_prefix_at(s, 10, year_len + 2, 2) else {
             return Err(YearWeekError::WeekInvalid);
         };
         if week == 53 && !is_weeks_53(non_zero_year) {
             return Err(YearWeekError::WeekInvalid);
         }
 
-        Ok((non_zero_year, week, year_len + 1 + 3))
+        Ok((non_zero_year, week, year_len + 2 + 2))
     }};
 }
 
@@ -399,19 +395,13 @@ macro_rules! year_month_prefix {
             return Err(YearMonthError::YearInvalid);
         };
 
-        // skip the dash and 'W' (the length was already checked)
+        // check '-' (length already checked)
         if s[year_len] != b'-' {
             return Err(YearMonthError::DashExpected);
         }
-        let s = i!(s[(year_len + 1)..]);
 
-        // exactly two digits for the month is required.
-        if s.len() < 2 {
-            return Err(YearMonthError::MonthInvalid);
-        }
-
-        // do not go till the end of the text, only the next two digits matter
-        let Some(month @ 1..=12) = num::u8::decode(i!(s[..2]), 10) else {
+        // check exactly two digits after 'W'
+        let Some(month @ 1..=12) = num::u8::exact_prefix_at(s, 10, year_len + 1, 2) else {
             return Err(YearMonthError::MonthInvalid);
         };
 
@@ -540,19 +530,18 @@ macro_rules! prefix {
             Err(e) => return Err(DateError::YearMonth(e)),
         };
 
-        if len + 1 > s.len() || s[len] != b'-' {
+        let Some(&b'-') = slice::get(s, len) else {
             return Err(DateError::DashExpected);
-        }
+        };
 
-        // for the split
-        if len + 3 > s.len() {
+        // check exactly two digits after '-'
+        let Some(day @ 1..=31) = num::u8::exact_prefix_at(s, 10, len + 1, 2) else {
+            return Err(DateError::InvalidDay);
+        };
+        if day > days_in_month(year, month) {
             return Err(DateError::InvalidDay);
         }
-
-        match num::u8::decode(i!(s[(len + 1)..(len + 3)]), 10) {
-            Some(day) if day <= days_in_month(year, month) => Ok((year, month, day, len + 3)),
-            _ => Err(DateError::InvalidDay),
-        }
+        Ok((year, month, day, len + 3))
     }};
 }
 
@@ -883,7 +872,9 @@ macro_rules! date_fns_no_offset {
         /// assert_eq!(leaps_inclusive_to(3), 0);
         /// assert_eq!(leaps_inclusive_to(4), 1);
         /// assert_eq!(leaps_inclusive_to(5), 1);
+        /// assert_eq!(leaps_inclusive_to(1969), 477);
         /// assert_eq!(leaps_inclusive_to(1970), 477);
+        /// assert_eq!(leaps_inclusive_to(1971), 477);
         /// assert_eq!(leaps_inclusive_to(1972), 478);
         /// assert_eq!(leaps_inclusive_to(2225), 539);
         /// assert_eq!(leaps_inclusive_to(65535), 15891);
