@@ -541,6 +541,59 @@ macro_rules! cmp_fns {
     };
 }
 
+macro_rules! decode_at_fns {
+    ($ty:ty) => {
+        /// [`decode`] with a given offset (`start`).
+        ///
+        /// This is equal to a `split_at(start).1` before calling [`decode`].
+        pub const fn at(s: &[u8], radix: u8, start: usize) -> Option<$ty> {
+            decode(decode_at_fns!(s, start, radix, None), radix)
+        }
+
+        /// Decode as in [`prefix`] with a given offset (`start`).
+        ///
+        /// This is equal to a `split_at(start).1` before calling [`prefix`].
+        pub const fn prefix_at(s: &[u8], radix: u8, start: usize) -> ($ty, usize) {
+            prefix(decode_at_fns!(s, start, radix, (0, 0)), radix)
+        }
+
+        /// Decode as in [`exact_prefix`] with a given offset (`start`).
+        ///
+        /// This is equal to a `split_at(start).1` before calling [`exact_prefix`].
+        pub const fn exact_prefix_at(s: &[u8], radix: u8, start: usize, len: usize) -> Option<$ty> {
+            exact_prefix(decode_at_fns!(s, start, radix, None), radix, len)
+        }
+
+        /// Decode as in [`exact`] with a given offset (`start`).
+        ///
+        /// This is equal to a `split_at(start).1` before calling [`exact`].
+        pub const fn exact_at(s: &[u8], radix: u8, start: usize, len: usize) -> Option<$ty> {
+            exact(decode_at_fns!(s, start, radix, None), radix, len)
+        }
+
+        /// Decode as in [`strict_prefix`] with a given offset (`start`).
+        ///
+        /// This is equal to a `split_at(start).1` before calling [`strict_prefix`].
+        pub const fn strict_prefix_at(s: &[u8], radix: u8, start: usize) -> Option<$ty> {
+            strict_prefix(decode_at_fns!(s, start, radix, None), radix)
+        }
+
+        /// Decode as in [`strict`] with a given offset (`start`).
+        ///
+        /// This is equal to a `split_at(start).1` before calling [`strict`].
+        pub const fn strict_at(s: &[u8], radix: u8, start: usize) -> Option<$ty> {
+            strict(decode_at_fns!(s, start, radix, None), radix)
+        }
+    };
+    ($s:expr, $start:expr, $radix:expr, $failure:expr) => {{
+        let Some((_, s)) = $s.split_at_checked($start) else {
+            assert_radix($radix); // ensure it panics even if the string mismatches the length
+            return $failure;
+        };
+        s
+    }};
+}
+
 /// Helpers for [`prim@u8`].
 pub mod u8 {
     use super::*;
@@ -917,6 +970,8 @@ pub mod u8 {
     endian_fns!(u8);
 
     cmp_fns!(u8);
+
+    decode_at_fns!(u8);
 }
 
 /// Helpers for [`prim@i8`].
@@ -957,6 +1012,8 @@ pub mod usize {
     endian_fns!(usize);
 
     cmp_fns!(usize);
+
+    decode_at_fns!(usize);
 }
 
 /// Helpers for [`prim@isize`].
@@ -987,6 +1044,8 @@ pub mod u16 {
     endian_fns!(u16);
 
     cmp_fns!(u16);
+
+    decode_at_fns!(u16);
 }
 
 /// Helpers for [`prim@i16`].
@@ -1013,6 +1072,8 @@ pub mod u32 {
     endian_fns!(u32);
 
     cmp_fns!(u32);
+
+    decode_at_fns!(u32);
 }
 
 /// Helpers for [`prim@i32`].
@@ -1040,6 +1101,8 @@ pub mod u64 {
     endian_fns!(u64);
 
     cmp_fns!(u64);
+
+    decode_at_fns!(u64);
 }
 
 /// Helpers for [`prim@i64`].
@@ -1067,6 +1130,8 @@ pub mod u128 {
     endian_fns!(u128);
 
     cmp_fns!(u128);
+
+    decode_at_fns!(u128);
 }
 
 /// Helpers for [`prim@i128`].

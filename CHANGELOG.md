@@ -16,6 +16,8 @@
   (integers).
 - `num::span` function as a peer for `num::prefix_span`.
 - `num::exact(_prefix)?` functions.
+- `num::*::*at` functions: `num::(prefix_)?at`, `num::exact_(prefix_)?at` and
+  `num::strict_(prefix_)?at`.
 
 # `0.1.4`
 
