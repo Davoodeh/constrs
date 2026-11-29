@@ -522,6 +522,8 @@ impl From<YearMonthError> for DateError {
     }
 }
 
+impl core::error::Error for DateError {}
+
 macro_rules! prefix {
     ($s:expr) => {{
         let s = $s;

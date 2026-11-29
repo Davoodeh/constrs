@@ -6,6 +6,7 @@
   `rust-version` (`E0658` without the [`let-chains`
   feature](https://github.com/rust-lang/rust/pull/132833)).  A zero `clippy`
   warning on both `1.85.0` and `stable` is now guaranteed.
+- `date::DateError` not implementing `Error`.
 
 ## Add
 
