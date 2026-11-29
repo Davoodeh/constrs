@@ -15,6 +15,7 @@
 - `num::*::min` and `num::*::max` for types implementing `core::cmp::Ord`
   (integers).
 - `num::span` function as a peer for `num::prefix_span`.
+- `num::exact(_prefix)?` functions.
 
 # `0.1.4`
 

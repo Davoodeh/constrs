@@ -285,20 +285,6 @@ pub const fn digit_prefix(s: &[u8], radix: u8) -> Option<u8> {
     digit(s[0], radix)
 }
 
-/// Decode `u*` but only when exactly `n` number of digits that make a `u*::MAX` prefix.
-// TODO export
-macro_rules! strict {
-    ($ty:ty, $s:expr, $radix:expr $(,$prefix:tt)? $(,)?) => {{
-        let required_digits = digits($radix) as usize;
-        if strict!(_prefix: $($prefix)?, $s.len(), required_digits) {
-            return None;
-        }
-        decode(i!($s[..required_digits]), $radix)
-    }};
-    (_prefix: prefix, $len:expr, $digits:expr) => { $len < $digits };
-    (_prefix: , $len:expr, $digits:expr) => { $len != $digits };
-}
-
 /// Return the number of [`digit`]s to decode for `ux::MAX` in a given radix.
 ///
 /// This uses a table of radix:
@@ -329,16 +315,19 @@ macro_rules! fn_digits {
 }
 
 /// Parse a positive number at the start of the given string in the given radix.
+///
+/// Given a last expression, that will be the maximum number of characters checked. If the maximum
+/// is beyond the length of the string, this may panic.
 // TODO export
 macro_rules! prefix {
-    ($ty:ty, $s:expr, $radix:expr $(,)?) => {{
+    ($ty:ty, $s:expr, $radix:expr $(, $len:expr)? $(,)?) => {{
         if $s.is_empty() {
             assert_radix($radix); // ensure it panics even if the string is empty
         }
 
         let mut total_value: $ty = 0;
         let mut i = 0;
-        while i < $s.len() {
+        while i < prefix!(_len: $($len)?, $s) {
             let Some(digit) = digit($s[i], $radix) else {
                 break;
             };
@@ -357,6 +346,34 @@ macro_rules! prefix {
         }
 
         (total_value, i)
+    }};
+    (_len: , $s:expr) => { $s.len() };
+    (_len: $len:expr, $s:expr) => { $len };
+}
+
+/// Parse a positive number at the start of the given string in the given radix with a minimum len.
+macro_rules! exact_prefix {
+    ($ty:ty, $s:expr, $radix:expr, $len:expr $(,)?) => {{
+        if $s.len() < $len {
+            assert_radix($radix); // ensure it panics even if the string mismatches the length
+            return None;
+        }
+        let (v, len) = prefix!($ty, $s, $radix, $len);
+        if $len != len {
+            return None;
+        }
+        Some(v)
+    }};
+}
+
+/// Parse a positive number at the start of the given string in the given radix with the exact len.
+macro_rules! exact {
+    ($ty:ty, $s:expr, $radix:expr, $len:expr $(,)?) => {{
+        if $s.len() != $len {
+            assert_radix($radix); // ensure it panics even if the string mismatches the length
+            return None;
+        }
+        decode!($s, $radix)
     }};
 }
 
@@ -384,6 +401,11 @@ macro_rules! decode_fns {
             decode!(s, radix)
         }
 
+        /// Decode [`digit`]s only if the length of the string is exactly as given (see [`decode`]).
+        pub const fn exact(s: &[u8], radix: u8, len: usize) -> Option<$ty> {
+            exact!($ty, s, radix, len)
+        }
+
         /// Decode as many [`digit`]s while they are below or equal the maximum.
         ///
         /// This doesn't check anything as soon as the number goes invalid (too large or
@@ -395,6 +417,11 @@ macro_rules! decode_fns {
             prefix!($ty, s, radix)
         }
 
+        /// Decode [`digit`]s only if the size of the string is at least as given (see [`decode`]).
+        pub const fn exact_prefix(s: &[u8], radix: u8, len: usize) -> Option<$ty> {
+            exact_prefix!($ty, s, radix, len)
+        }
+
         /// Decode [`digit`]s if the whole string has the same digits as the maximum.
         ///
         /// This will fail if all the given string is not a valid number. If only the prefix
@@ -402,7 +429,7 @@ macro_rules! decode_fns {
         ///
         /// See [`u8::strict`] for examples.
         pub const fn strict(s: &[u8], radix: u8) -> Option<$ty> {
-            strict!($ty, s, radix)
+            exact(s, radix, digits(radix) as usize)
         }
 
         /// Decode [`digit`]s equal to the number of digits of the maximum from the start.
@@ -412,7 +439,7 @@ macro_rules! decode_fns {
         ///
         /// See [`u8::strict_prefix`] for examples.
         pub const fn strict_prefix(s: &[u8], radix: u8) -> Option<$ty> {
-            strict!($ty, s, radix, prefix)
+            exact_prefix(s, radix, digits(radix) as usize)
         }
     };
 }
@@ -722,6 +749,38 @@ pub mod u8 {
         prefix!(u8, s, radix)
     }
 
+    /// Decode [`digit`]s only if the size of the string is at least as given (see [`decode`]).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use constrs::num::u8::exact_prefix;
+    /// assert_eq!(exact_prefix(b"",      10, 2), None); // less than 2 digits
+    /// assert_eq!(exact_prefix(b"0",     10, 2), None); // less than 2 digits
+    /// assert_eq!(exact_prefix(b"1",     10, 2), None); // less than 2 digits
+    /// assert_eq!(exact_prefix(b"1a",    10, 2), None); // less than 2 valid digits
+    /// assert_eq!(exact_prefix(b"000",   10, 2), Some(00));
+    /// assert_eq!(exact_prefix(b"001",   10, 2), Some(00));
+    /// assert_eq!(exact_prefix(b"009",   10, 2), Some(00));
+    /// assert_eq!(exact_prefix(b"010",   10, 2), Some(01));
+    /// assert_eq!(exact_prefix(b"01F",   10, 2), Some(01));
+    /// assert_eq!(exact_prefix(b"01F",   16, 2), Some(01));
+    /// assert_eq!(exact_prefix(b"127",   10, 2), Some(12));
+    /// assert_eq!(exact_prefix(b"127",   16, 2), Some(18));
+    /// assert_eq!(exact_prefix(b"254",   10, 2), Some(25));
+    /// assert_eq!(exact_prefix(b"255",   10, 2), Some(25));
+    /// assert_eq!(exact_prefix(b"256",   10, 2), Some(25));
+    /// assert_eq!(exact_prefix(b"1000",  10, 2), Some(10));
+    /// assert_eq!(exact_prefix(b"01000", 10, 2), Some(01));
+    /// assert_eq!(exact_prefix(b"\0",    10, 2), None); // NUL
+    /// assert_eq!(exact_prefix(b"0x0A",  10, 2), None);
+    /// assert_eq!(exact_prefix(b"0x0A",  10, 2), None);
+    /// assert_eq!(exact_prefix(b"%0A",   10, 2), None);
+    /// ```
+    pub const fn exact_prefix(s: &[u8], radix: u8, len: usize) -> Option<u8> {
+        exact_prefix!(u8, s, radix, len)
+    }
+
     /// Decode the value if valid and smaller than the maximum of the type.
     ///
     /// This includes leading zeros.
@@ -752,6 +811,38 @@ pub mod u8 {
     /// ```
     pub const fn decode(s: &[u8], radix: u8) -> Option<u8> {
         decode!(s, radix)
+    }
+
+    /// Decode [`digit`]s only if the length of the string is exactly as given (see [`decode`]).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use constrs::num::u8::exact;
+    /// assert_eq!(exact(b"0",     10, 2), None); // less than 2 digits
+    /// assert_eq!(exact(b"1",     10, 2), None); // less than 2 digits
+    /// assert_eq!(exact(b"1a",    10, 2), None); // less than 2 valid digits
+    /// assert_eq!(exact(b"10",    10, 2), Some(10));
+    /// assert_eq!(exact(b"10",    16, 2), Some(16));
+    /// assert_eq!(exact(b"000",   10, 2), None); // more than 2 digits
+    /// assert_eq!(exact(b"001",   10, 2), None);
+    /// assert_eq!(exact(b"009",   10, 2), None);
+    /// assert_eq!(exact(b"010",   10, 2), None);
+    /// assert_eq!(exact(b"01F",   10, 2), None);
+    /// assert_eq!(exact(b"01F",   16, 2), None);
+    /// assert_eq!(exact(b"127",   10, 2), None);
+    /// assert_eq!(exact(b"254",   10, 2), None);
+    /// assert_eq!(exact(b"255",   10, 2), None);
+    /// assert_eq!(exact(b"256",   10, 2), None);
+    /// assert_eq!(exact(b"1000",  10, 2), None);
+    /// assert_eq!(exact(b"01000", 10, 2), None);
+    /// assert_eq!(exact(b"\0",    10, 2), None); // NUL
+    /// assert_eq!(exact(b"0x0A",  10, 2), None);
+    /// assert_eq!(exact(b"0x0A",  10, 2), None);
+    /// assert_eq!(exact(b"%0A",   10, 2), None);
+    /// ```
+    pub const fn exact(s: &[u8], radix: u8, len: usize) -> Option<u8> {
+        exact!(u8, s, radix, len)
     }
 
     const TABLE: &[u8] = &[6, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3];
@@ -788,7 +879,7 @@ pub mod u8 {
     ///
     /// [`u8`]: prim@u8
     pub const fn strict_prefix(s: &[u8], radix: u8) -> Option<u8> {
-        strict!(u8, s, radix, prefix)
+        exact_prefix(s, radix, digits(radix) as usize)
     }
 
     /// Decode [`u8`] but only when exactly `n` number of digits that make a [`u8::MAX`].
@@ -820,7 +911,7 @@ pub mod u8 {
     ///
     /// [`u8`]: prim@u8
     pub const fn strict(s: &[u8], radix: u8) -> Option<u8> {
-        strict!(u8, s, radix)
+        exact(s, radix, digits(radix) as usize)
     }
 
     endian_fns!(u8);
