@@ -363,7 +363,7 @@ macro_rules! prefix {
 /// Parse a positive number.
 // TODO export
 macro_rules! decode {
-    ($ty:ty, $s:expr, $radix:expr $(,)?) => {{
+    ($s:expr, $radix:expr $(,)?) => {{
         match prefix($s, $radix) {
             (value, len @ 1..) if len == $s.len() => Some(value),
             _ => None,
@@ -381,7 +381,7 @@ macro_rules! decode_fns {
         ///
         /// See [`u8::decode`] for examples.
         pub const fn decode(s: &[u8], radix: u8) -> Option<$ty> {
-            decode!($ty, s, radix)
+            decode!(s, radix)
         }
 
         /// Decode as many [`digit`]s while they are below or equal the maximum.
@@ -748,10 +748,10 @@ pub mod u8 {
     /// assert_eq!(decode(b"\0",    10), None); // NUL
     /// assert_eq!(decode(b"0x0A",  10), None);
     /// assert_eq!(decode(b"0x0A",  10), None);
-    /// assert_eq!(decode(b"%0A",  10),  None);
+    /// assert_eq!(decode(b"%0A",   10), None);
     /// ```
     pub const fn decode(s: &[u8], radix: u8) -> Option<u8> {
-        decode!(prefix, s, radix)
+        decode!(s, radix)
     }
 
     const TABLE: &[u8] = &[6, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3];
