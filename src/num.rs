@@ -1143,6 +1143,280 @@ pub mod i128 {
     cmp_fns!(i128);
 }
 
+macro_rules! float_to_int {
+    (
+        $unsaturating:ident,
+        $saturating:ident,
+        $no_fract_unsaturating: ident,
+        $no_fract_saturating: ident:
+        ($Float:ty) -> $low:ident < $Int:ident < $high:ident
+    ) => {
+        #[doc = concat!(
+            "The previous lower value before [`", stringify!($Int), "::MIN`] representable ",
+            "by a [`prim@", stringify!($Float), "`].",
+        )]
+        ///
+        #[doc = concat!("See also [`", stringify!($low), "`] for the upper bound.")]
+        ///
+        /// This is copied from a private section of "convert_float_to_int" feature flag (#67057)
+        /// (see <https://doc.rust-lang.org/src/core/convert/num.rs.html#20>).
+        pub const $low: $Float = {
+            let int_min = <$Int>::MIN as $Float;
+            let one_below_if_representable = int_min - 1.0;
+            if one_below_if_representable == int_min {
+                next_down(int_min)
+            } else {
+                one_below_if_representable
+            }
+        };
+
+        #[doc = concat!(
+            "The next higher value after [`", stringify!($Int), "::MAX`] representable ",
+            "by a [`prim@", stringify!($Float), "`].",
+        )]
+        ///
+        #[doc = concat!("See also [`", stringify!($low), "`] for the lower bound.")]
+        ///
+        /// This is copied from a private section of "convert_float_to_int" feature flag (#67057)
+        /// (see <https://doc.rust-lang.org/src/core/convert/num.rs.html#20>).
+        pub const $high: $Float = {
+            let half = (<$Int>::MAX / 2) + 1;
+            half as $Float + half as $Float
+        };
+
+        #[doc = concat!(
+            "Run <code>value as [`prim@", stringify!($Int), "`]</code> (rounding) if fits in ",
+            "the range.",
+        )]
+        ///
+        #[doc = concat!(
+            "Rounds toward zero and the [`prim@", stringify!($Int), "`] range must be strinctly ",
+            "larger than [`", stringify!($low), "`] and ",
+            "strictly smaller than [`", stringify!($high), "`]. Also maps `NaN` to zero.",
+        )]
+        ///
+        /// If no [`Option`] is desired, simply use `value as _` directly.
+        #[doc = concat!(
+            "Use [`", stringify!($unsaturating), "`] if `NaN` and infinity are unacceptable.",
+        )]
+        ///
+        #[doc = concat!(
+            "Mapping `NaN` and infinity to [`", stringify!($Int), "::MIN`] is the closest ",
+            "behavior to <code>static_cast<[prim@", stringify!($Int) , "]>(value)</code> in C++. ",
+            "See [`", stringify!($unsaturating), "`] for examples.",
+            // TODO cite the C++ reference on the behavior of static_cast
+        )]
+        pub const fn $saturating(value: $Float) -> Option<$Int> {
+            if $low < value && value < $high {
+                Some(value as _)
+            } else {
+                None
+            }
+        }
+
+        #[doc = concat!("[`", stringify!($saturating), "`] but not accepting `NaN` or infinite.")]
+        ///
+        #[doc = concat!(
+            "Mapping `NaN` and infinity to [`", stringify!($Int), "::MIN`] is the closest ",
+            "behavior to `static_cast<{integer}>()` in C++. This behavior is not function here. ",
+            "See the examples for an equivalent.",
+        )]
+        ///
+        /// # Examples
+        ///
+        #[doc = concat!(
+            "The following is a good enough equal to ",
+            "<code>static_cast<[prim@", stringify!($Int) , "]>(value)</code> in C++:",
+        )]
+        ///
+        /// ```rust
+        #[doc = concat!(
+            "# use constrs::num::", stringify!($Float), "::", stringify!($unsaturating), ";",
+        )]
+        #[doc = concat!(
+            "const fn cpp_static_cast (value: ", stringify!($Float), ") -> ", stringify!($Int), " {"
+        )]
+        #[doc = concat!("    match ", stringify!($unsaturating), "(value) {")]
+        ///         Some(v) => v,
+        #[doc = concat!("        None => ", stringify!($Int), "::MIN,")]
+        ///     }
+        /// }
+        /// ```
+        pub const fn $unsaturating(value: $Float) -> Option<$Int> {
+            if value.is_finite() {
+                return $saturating(value);
+            }
+            None
+        }
+
+        #[doc = concat!(
+            "[`", stringify!($saturating), "`] but not accepting ",
+            "non-integer [`prim@", stringify!($Int), "`]."
+        )]
+        ///
+        #[doc = concat!(
+            "Use [`", stringify!($no_fract_unsaturating), "`] if `NaN` and infinite are ",
+            "unacceptable. Use [`", stringify!($saturating), "`] if the value is to be rounded ",
+            "towards 0.",
+        )]
+        pub const fn $no_fract_saturating(value: $Float) -> Option<$Int> {
+            // `fract` and `trunc` are not available in 1.85 so a rounding (`as`) is used instead.
+            let Some(int) = $saturating(value) else {
+                return None;
+            };
+            if int != value as $Int {
+                return None;
+            }
+            Some(int)
+        }
+
+        #[doc = concat!(
+            "[`", stringify!($unsaturating), "`] but not accepting ",
+            "non-integer [`prim@", stringify!($Int), "`].\n",
+            "\n",
+            "Use [`", stringify!($no_fract_saturating), "`] if `NaN` and infinite are ",
+            "acceptable.\n",
+            "Use [`", stringify!($unsaturating), "`] if the value is to be rounded towards 0.\n",
+        )]
+        pub const fn $no_fract_unsaturating(value: $Float) -> Option<$Int> {
+            // `fract` and `trunc` are not available in 1.85 so a rounding (`as`) is used instead.
+            let Some(int) = $unsaturating(value) else {
+                return None;
+            };
+            if int != value as $Int {
+                return None;
+            }
+            Some(int)
+        }
+    };
+}
+
+macro_rules! float_fns {
+    ($ty:ty) => {
+        #[doc = concat!(
+            "Copy of `", stringify!($ty), "::BITS` (currently `experimental`, #151073).\n",
+        )]
+        pub const BITS: u8 = UInt::BITS as u8;
+
+        #[doc = concat!(
+            "Copy of `", stringify!($ty), "::SIGN_MASK` (currently `experimental`, #154064).\n",
+        )]
+        pub const SIGN_MASK: UInt = 1 << (UInt::BITS - 1);
+
+        #[doc = concat!("Copy of `", stringify!($ty), "::next_up` (available in 1.86.0).\n")]
+        pub const fn next_up(value: $ty) -> $ty {
+            let bits = value.to_bits();
+            if value.is_nan() || bits == <$ty>::INFINITY.to_bits() {
+                return value;
+            }
+
+            let abs = bits & !SIGN_MASK;
+            let next_bits = if abs == 0 {
+                1 // TINY_BITS = minimum representable positive value (min subnorm)
+            } else if bits == abs {
+                bits + 1
+            } else {
+                bits - 1
+            };
+            <$ty>::from_bits(next_bits)
+        }
+
+        #[doc = concat!("Copy of `", stringify!($ty), "::next_down` (available in 1.86.0).\n")]
+        pub const fn next_down(value: $ty) -> $ty {
+            let bits = value.to_bits();
+            if value.is_nan() || bits == <$ty>::NEG_INFINITY.to_bits() {
+                return value;
+            }
+
+            let abs = bits & !SIGN_MASK;
+            let next_bits = if abs == 0 {
+                1 | SIGN_MASK // NEG_TINY_BITS
+            } else if bits == abs {
+                bits - 1
+            } else {
+                bits + 1
+            };
+            <$ty>::from_bits(next_bits)
+        }
+
+        /// Return true only for `-0.0`.
+        pub const fn is_negative_zero(value: $ty) -> bool {
+            value.to_bits() == SIGN_MASK
+        }
+
+        float_to_int! {
+            to_u8_checked,
+            to_u8_saturating_checked,
+            to_u8_no_fract_checked,
+            to_u8_no_fract_saturating_checked:
+                ($ty) -> U8_LOW_THRESHOLD < u8 < U8_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_i8_checked,
+            to_i8_saturating_checked,
+            to_i8_no_fract_checked,
+            to_i8_no_fract_saturating_checked:
+                ($ty) -> I8_LOW_THRESHOLD < i8 < I8_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_u16_checked,
+            to_u16_saturating_checked,
+            to_u16_no_fract_checked,
+            to_u16_no_fract_saturating_checked:
+                ($ty) -> U16_LOW_THRESHOLD < u16 < U16_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_i16_checked,
+            to_i16_saturating_checked,
+            to_i16_no_fract_checked,
+            to_i16_no_fract_saturating_checked:
+                ($ty) -> I16_LOW_THRESHOLD < i16 < I16_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_u32_checked,
+            to_u32_saturating_checked,
+            to_u32_no_fract_checked,
+            to_u32_no_fract_saturating_checked:
+                ($ty) -> U32_LOW_THRESHOLD < u32 < U32_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_i32_checked,
+            to_i32_saturating_checked,
+            to_i32_no_fract_checked,
+            to_i32_no_fract_saturating_checked:
+                ($ty) -> I32_LOW_THRESHOLD < i32 < I32_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_u64_checked,
+            to_u64_saturating_checked,
+            to_u64_no_fract_checked,
+            to_u64_no_fract_saturating_checked:
+                ($ty) -> U64_LOW_THRESHOLD < u64 < U64_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_i64_checked,
+            to_i64_saturating_checked,
+            to_i64_no_fract_checked,
+            to_i64_no_fract_saturating_checked:
+                ($ty) -> I64_LOW_THRESHOLD < i64 < I64_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_u128_checked,
+            to_u128_saturating_checked,
+            to_u128_no_fract_checked,
+            to_u128_no_fract_saturating_checked:
+                ($ty) -> U128_LOW_THRESHOLD < u128 < U128_HIGH_THRESHOLD
+        }
+        float_to_int! {
+            to_i128_checked,
+            to_i128_saturating_checked,
+            to_i128_no_fract_checked,
+            to_i128_no_fract_saturating_checked:
+                ($ty) -> I128_LOW_THRESHOLD < i128 < I128_HIGH_THRESHOLD
+        }
+    };
+}
+
 /// Helpers for [`prim@f32`].
 ///
 /// Float do not implement [`core::cmp::Ord`] as others, hence there are not `min` or `max`
@@ -1152,14 +1426,30 @@ pub mod i128 {
 pub mod f32 {
     use super::*;
 
+    /// The integer with the same number of bits.
+    pub type Int = i32;
+
+    /// The unsigned integer with the same number of bits.
+    pub type UInt = u32;
+
     endian_fns!(f32);
+
+    float_fns!(f32);
 }
 
 /// Helpers for [`prim@f64`] (similar to [`mod@f32`], see that for more details).
 pub mod f64 {
     use super::*;
 
+    /// The integer with the same number of bits.
+    pub type Int = i64;
+
+    /// The unsigned integer with the same number of bits.
+    pub type UInt = u64;
+
     endian_fns!(f64);
+
+    float_fns!(f64);
 }
 
 #[cfg(test)]
