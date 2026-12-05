@@ -57,11 +57,12 @@ implementation is done through WHATWG notes.
 Before `1.0.0`, every minor version (`0.THIS.0`) bump *may* be a breaking change
 for the dependent code using this library.
 
-See the [`CHANGELOG`](https://docs.rs/crate/constrs/latest/source/CHANGELOG.md)
-file in the source for the news about each release.
+See the [`CHANGELOG`] file in the source for the news about each release.
 
 The latest `stable` toolchain (mentioned anywhere in this project) was tested to
 be `1.100.0`.
+
+[`CHANGELOG`]: https://docs.rs/crate/constrs/latest/source/CHANGELOG.md
 
 ## Contribution
 
@@ -77,11 +78,12 @@ docs, code format and else) only match for `stable`.
 ## License
 
 The license of this crate and its components is exactly as described in the
-`Cargo.toml`, [`MIT`] OR [`Apache-2.0`]. WHATWG documents mentioned in the
+[`Cargo.toml`], [`MIT`] OR [`Apache-2.0`]. WHATWG documents mentioned in the
 references have their own open licenses.
 
 For the dependencies, consult their licenses but this crate aims to keep it at
 [`MIT`] OR [`Apache-2.0`] dual license for the sake of simplicity.
 
+[`Cargo.toml`]: https://docs.rs/crate/constrs/latest/source/Cargo.toml
 [`MIT`]: https://opensource.org/license/MIT
 [`Apache-2.0`]: https://opensource.org/license/apache-2-0
