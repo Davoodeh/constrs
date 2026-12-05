@@ -142,6 +142,7 @@ pub const fn time(s: &[u8]) -> Result<(u8, u8, u8, &[u8]), TimeError> {
     Ok((hour, minute, second, decimal))
 }
 
+/// Errors thrown by datetime parsers like [`datetime`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateTimeError {
     /// Errors thrown when parsing the date.
@@ -699,6 +700,7 @@ macro_rules! decode {
 // TODO rename to `Error` since this module is "Date"
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateError {
+    /// Errors thrown when parsing [`year_month`] component.
     YearMonth(YearMonthError),
     /// Expected a dash to separate year and month.
     DashExpected,
