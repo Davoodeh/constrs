@@ -104,6 +104,218 @@ pub const fn encode_digit(v: u8, radix: u8) -> Option<u8> {
     }
 }
 
+/// Calculate the number of exponant bits in an IEEE-754-like float.
+///
+/// This is a simple `EXP_BITS = BITS - SIGNFICIAND_BITS - 1 (sign)`;
+///
+/// Explicit signficand bits can be taken from [`significand_bits`] which equals [`MANTISSA_DIGITS`]
+/// minus one when the type is defined.
+///
+/// [`MANTISSA_DIGITS`]: f32::MANTISSA_DIGITS
+///
+/// # Panics
+///
+/// If the `bits` are smaller than `explicit_significand_bits + 1`.
+///
+/// ```rust,should_panic
+/// # use constrs::num::exp_bits;
+/// exp_bits(0, 0);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::exp_bits;
+/// exp_bits(2, 2);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::exp_bits;
+/// exp_bits(2, 10);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::exp_bits;
+/// exp_bits(usize::MAX, usize::MAX);
+/// ```
+///
+/// # Examples
+///
+/// ```rust
+/// # use constrs::num::exp_bits;
+/// assert_eq!(exp_bits(16, 10), 5);
+/// assert_eq!(exp_bits(32, 23), 8);
+/// assert_eq!(exp_bits(32, (f32::MANTISSA_DIGITS - 1) as _), 8);
+/// assert_eq!(exp_bits(64, 52), 11);
+/// assert_eq!(exp_bits(64, (f64::MANTISSA_DIGITS - 1) as _), 11);
+/// assert_eq!(exp_bits(128, 112), 15);
+/// assert_eq!(exp_bits(256, 236), 19);
+/// ```
+pub const fn exp_bits(bits: usize, explicit_significand_bits: usize) -> usize {
+    if bits < explicit_significand_bits || explicit_significand_bits == usize::MAX {
+        panic!("bits are smaller than the claimed significand bits plus one");
+    }
+    bits - (explicit_significand_bits + 1)
+}
+
+/// Calculate the number of "explicit" significand (fraction) bits in an IEEE-754-like float.
+///
+/// This is a simple `SIGNIFICAND_BITS = BITS - EXP_BITS - 1 (sign)`;
+///
+/// Explicit signficand bits can be taken from [`significand_bits`] which equals [`MANTISSA_DIGITS`]
+/// minus one when the type is defined.
+///
+/// [`MANTISSA_DIGITS`]: f32::MANTISSA_DIGITS
+///
+/// # Panics
+///
+/// If the `bits` are smaller than `exp_bits + 1`.
+///
+/// ```rust,should_panic
+/// # use constrs::num::significand_bits;
+/// significand_bits(0, 0);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::significand_bits;
+/// significand_bits(2, 2);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::significand_bits;
+/// significand_bits(2, 10);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::significand_bits;
+/// significand_bits(usize::MAX, usize::MAX);
+/// ```
+///
+/// # Examples
+///
+/// ```rust
+/// # use constrs::num::significand_bits;
+/// assert_eq!(significand_bits(16, 5), 10);
+/// assert_eq!(significand_bits(32, 8), 23);
+/// assert_eq!(significand_bits(32, 8), (f32::MANTISSA_DIGITS - 1) as _);
+/// assert_eq!(significand_bits(64, 11), 52);
+/// assert_eq!(significand_bits(64, 11), (f64::MANTISSA_DIGITS - 1) as _);
+/// assert_eq!(significand_bits(128, 15), 112);
+/// assert_eq!(significand_bits(256, 19), 236);
+/// ```
+pub const fn significand_bits(bits: usize, exp_bits: usize) -> usize {
+    if bits < exp_bits || exp_bits == usize::MAX {
+        panic!("bits are smaller than the claimed exponent bits plus one");
+    }
+    bits - (exp_bits + 1)
+}
+
+/// Calculate the minimum exponent in an IEEE-754-like float with given exponent bits.
+///
+/// This is equal to `-(2^{EXP_BITS - 1} - 2)` or `-(MAX_EXP - 1)` which equals to [`MIN_EXP`] minus
+/// one when the type is defined.
+///
+/// This is always negative.
+///
+/// [`MIN_EXP`]: f32::MIN_EXP
+///
+/// # Panics
+///
+/// If the given `exp_bits` are not in 2..=32 range.
+///
+/// ```rust,should_panic
+/// # use constrs::num::min_exp;
+/// min_exp(0);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::min_exp;
+/// min_exp(1);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::min_exp;
+/// min_exp(33);
+/// ```
+///
+/// # Examples
+///
+/// ```rust
+/// # use constrs::num::min_exp;
+/// assert_eq!(min_exp(2), 0);
+/// assert_eq!(min_exp(3), -2);
+/// assert_eq!(min_exp(4), -6);
+/// assert_eq!(min_exp(5), -14);      // f16
+/// assert_eq!(min_exp(8), -126);     // f32
+/// assert_eq!(min_exp(8), f32::MIN_EXP - 1);
+/// assert_eq!(min_exp(11), -1022);   // f64
+/// assert_eq!(min_exp(11), f64::MIN_EXP - 1);
+/// assert_eq!(min_exp(15), -16382);  // f128
+/// assert_eq!(min_exp(19), -262142); // f256
+/// assert_eq!(min_exp(32), -2147483646);
+/// ```
+pub const fn min_exp(exp_bits: usize) -> i32 {
+    if exp_bits < 2 || exp_bits > 32 {
+        panic!("exponent bits must be in 2..=32");
+    }
+    if exp_bits == 32 {
+        return -(i32::MAX - 1);
+    }
+    -(2i32.pow((exp_bits - 1) as _) - 2)
+}
+
+/// Calculate the maximum exponent in an IEEE-754-like float with given exponent bits.
+///
+/// This is equal to `2^{EXP_BITS - 1} - 1` which equals to [`MAX_EXP`] minus one when the type is
+/// defined.
+///
+/// This is always positive but return [`prim@i32`] to mirror [`min_exp`].
+///
+/// [`MAX_EXP`]: f32::MAX_EXP
+///
+/// # Panics
+///
+/// If the given `exp_bits` are not in 2..=32 range.
+///
+/// ```rust,should_panic
+/// # use constrs::num::max_exp;
+/// max_exp(0);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::max_exp;
+/// max_exp(1);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::max_exp;
+/// max_exp(33);
+/// ```
+///
+/// # Examples
+///
+/// ```rust
+/// # use constrs::num::max_exp;
+/// assert_eq!(max_exp(2), 1);
+/// assert_eq!(max_exp(3), 3);
+/// assert_eq!(max_exp(4), 7);
+/// assert_eq!(max_exp(5), 15);      // f16
+/// assert_eq!(max_exp(8), 127);     // f32
+/// assert_eq!(max_exp(8), f32::MAX_EXP - 1);
+/// assert_eq!(max_exp(11), 1023);   // f64
+/// assert_eq!(max_exp(11), f64::MAX_EXP - 1);
+/// assert_eq!(max_exp(15), 16383);  // f128
+/// assert_eq!(max_exp(19), 262143); // f256
+/// assert_eq!(max_exp(32), i32::MAX);
+/// ```
+pub const fn max_exp(exp_bits: usize) -> i32 {
+    if exp_bits < 2 || exp_bits > 32 {
+        panic!("exponent bits must be in 2..=32");
+    }
+    if exp_bits == 32 {
+        return i32::MAX;
+    }
+    2i32.pow((exp_bits - 1) as _) - 1
+}
+
 /// Same as [`char::to_digit`] but gets and puts [`prim@u8`].
 ///
 /// # Panics
@@ -966,6 +1178,8 @@ pub mod u8 {
     pub const fn strict(s: &[u8], radix: u8) -> Option<u8> {
         exact(s, radix, digits(radix) as usize)
     }
+
+    // TODO add try_from_[every_num_type_here]
 
     endian_fns!(u8);
 
