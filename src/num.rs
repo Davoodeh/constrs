@@ -806,9 +806,51 @@ macro_rules! decode_at_fns {
     }};
 }
 
+macro_rules! signed_int_impls {
+    ($ty:ty, $unsigned:ty) => {
+        /// The unsigned version.
+        pub type UInt = $unsigned;
+
+        /// The signed version (this type).
+        pub type Int = $ty;
+
+        /// Convert this to the other sign (same as `cast_unsigned` in 1.87).
+        pub const fn cast_unsigned(v: $ty) -> UInt {
+            // SAFETY: same layout and all valid values.
+            #[allow(unknown_lints)]
+            #[allow(unnecessary_transmutes)]
+            unsafe {
+                core::mem::transmute::<$ty, UInt>(v)
+            }
+        }
+    };
+}
+
+macro_rules! unsigned_int_impls {
+    ($ty:ty, $signed:ty) => {
+        /// The signed version.
+        pub type Int = $signed;
+
+        /// The unsigned version (this type).
+        pub type UInt = $ty;
+
+        /// Convert this to the other sign (same as `cast_signed` in 1.87).
+        pub const fn cast_signed(v: $ty) -> Int {
+            // SAFETY: same layout and all valid values.
+            #[allow(unknown_lints)]
+            #[allow(unnecessary_transmutes)]
+            unsafe {
+                core::mem::transmute::<$ty, Int>(v)
+            }
+        }
+    };
+}
+
 /// Helpers for [`prim@u8`].
 pub mod u8 {
     use super::*;
+
+    unsigned_int_impls!(u8, i8);
 
     /// Holds radices and values for radix `2..=15`.
     const ENCODE_TABLES: &[&[u8]] = &[
@@ -1192,6 +1234,8 @@ pub mod u8 {
 pub mod i8 {
     use super::*;
 
+    signed_int_impls!(i8, u8);
+
     endian_fns!(i8);
 
     cmp_fns!(i8);
@@ -1200,6 +1244,8 @@ pub mod i8 {
 /// Helpers for [`prim@usize`].
 pub mod usize {
     use super::*;
+
+    unsigned_int_impls!(usize, isize);
 
     /// Return the number of [`digit`]s to decode for [`usize::MAX`] in a given radix.
     ///
@@ -1234,6 +1280,8 @@ pub mod usize {
 pub mod isize {
     use super::*;
 
+    signed_int_impls!(isize, usize);
+
     endian_fns!(isize);
 
     cmp_fns!(isize);
@@ -1248,6 +1296,8 @@ pub mod isize {
 /// https://url.spec.whatwg.org/commit-snapshots/8e14777cfa145b08a9fb735fe580ec0c366564c3/#port-state
 pub mod u16 {
     use super::*;
+
+    unsigned_int_impls!(u16, i16);
 
     const TABLE: &[u8] = &[11, 8, 7, 7, 6, 6, 6, 5, 5, 5, 5, 5, 5];
 
@@ -1266,6 +1316,8 @@ pub mod u16 {
 pub mod i16 {
     use super::*;
 
+    signed_int_impls!(i16, u16);
+
     endian_fns!(i16);
 
     cmp_fns!(i16);
@@ -1274,6 +1326,8 @@ pub mod i16 {
 /// Helpers for [`prim@u32`].
 pub mod u32 {
     use super::*;
+
+    unsigned_int_impls!(u32, i32);
 
     const TABLE: &[u8] = &[
         21, 16, 14, 13, 12, 11, 11, 10, 10, 9, 9, 9, 9, 8, 8, 8, 8, 8, 8, 8, 8,
@@ -1294,6 +1348,8 @@ pub mod u32 {
 pub mod i32 {
     use super::*;
 
+    signed_int_impls!(i32, u32);
+
     endian_fns!(i32);
 
     cmp_fns!(i32);
@@ -1302,6 +1358,8 @@ pub mod i32 {
 /// Helpers for [`prim@u64`].
 pub mod u64 {
     use super::*;
+
+    unsigned_int_impls!(u64, i64);
 
     const TABLE: &[u8] = &[
         41, 32, 28, 25, 23, 22, 21, 20, 19, 18, 18, 17, 17, 16, 16, 16, 16, 15, 15, 15, 15, 14, 14,
@@ -1323,6 +1381,8 @@ pub mod u64 {
 pub mod i64 {
     use super::*;
 
+    signed_int_impls!(i64, u64);
+
     endian_fns!(i64);
 
     cmp_fns!(i64);
@@ -1331,6 +1391,8 @@ pub mod i64 {
 /// Helpers for [`prim@u128`].
 pub mod u128 {
     use super::*;
+
+    unsigned_int_impls!(u128, i128);
 
     const TABLE: &[u8] = &[
         81, 64, 56, 50, 46, 43, 41, 39, 38, 36, 35, 34, 33, 32, 32, 31, 31, 30, 30, 29, 29, 28, 28,
@@ -1351,6 +1413,8 @@ pub mod u128 {
 /// Helpers for [`prim@i128`].
 pub mod i128 {
     use super::*;
+
+    signed_int_impls!(i128, u128);
 
     endian_fns!(i128);
 
