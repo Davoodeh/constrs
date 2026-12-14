@@ -807,7 +807,7 @@ macro_rules! decode_at_fns {
 }
 
 macro_rules! signed_int_impls {
-    ($ty:ty, $unsigned:ty) => {
+    ($ty:ty, $unsigned:tt) => {
         /// The unsigned version.
         pub type UInt = $unsigned;
 
@@ -815,13 +815,30 @@ macro_rules! signed_int_impls {
         pub type Int = $ty;
 
         /// Convert this to the other sign (same as `cast_unsigned` in 1.87).
-        pub const fn cast_unsigned(v: $ty) -> UInt {
+        pub const fn cast_unsigned(v: $ty) -> $unsigned {
             // SAFETY: same layout and all valid values.
             #[allow(unknown_lints)]
             #[allow(unnecessary_transmutes)]
             unsafe {
-                core::mem::transmute::<$ty, UInt>(v)
+                core::mem::transmute::<$ty, $unsigned>(v)
             }
+        }
+
+        /// Return the number of bits equal to one (panics if input is larger than its length).
+        pub const fn all_ones(bits: usize) -> $ty {
+            const BITS: usize = <$ty>::BITS as usize;
+            if bits > BITS {
+                panic!("the number of bits does not fit in the type");
+            }
+            // there are clever tricks that make a non-overflowing with creating a mask and wrapping
+            // shift then ORing or other C-style snippets but unless proven better, this style is
+            // more readable.
+            let value: UInt = if bits == BITS {
+                UInt::MAX
+            } else {
+                (1 << bits) - 1
+            };
+            $unsigned::cast_signed(value)
         }
     };
 }
@@ -841,6 +858,19 @@ macro_rules! unsigned_int_impls {
             #[allow(unnecessary_transmutes)]
             unsafe {
                 core::mem::transmute::<$ty, Int>(v)
+            }
+        }
+
+        /// Return the number of bits equal to one (panics if input is larger than its length).
+        pub const fn all_ones(bits: usize) -> $ty {
+            const BITS: usize = <$ty>::BITS as usize;
+            if bits > BITS {
+                panic!("the number of bits does not fit in the type");
+            }
+            if bits == BITS {
+                <$ty>::MAX
+            } else {
+                (1 << bits) - 1
             }
         }
     };
