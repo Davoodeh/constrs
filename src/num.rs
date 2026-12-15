@@ -210,12 +210,13 @@ pub const fn significand_bits(bits: usize, exp_bits: usize) -> usize {
 
 /// Calculate the minimum exponent in an IEEE-754-like float with given exponent bits.
 ///
-/// This is equal to `-(2^{EXP_BITS - 1} - 2)` or `-(MAX_EXP - 1)` which equals to [`MIN_EXP`] minus
-/// one when the type is defined.
+/// This is equal to `-(2^{exp_bits - 1} - 2)` or <code>-([max_exp](exp_bits) - 1)</code> which
+/// equals to <code>[MIN_EXP]-1</code> when the type is defined.
 ///
-/// This is always negative.
+/// This is always negative. In IEEE-754, this is the exponent value of "all the exponent bits equal
+/// to 0."
 ///
-/// [`MIN_EXP`]: f32::MIN_EXP
+/// [MIN_EXP]: f32::MIN_EXP
 ///
 /// # Panics
 ///
@@ -246,26 +247,118 @@ pub const fn significand_bits(bits: usize, exp_bits: usize) -> usize {
 /// assert_eq!(min_exp(5), -14);      // f16
 /// assert_eq!(min_exp(8), -126);     // f32
 /// assert_eq!(min_exp(8), f32::MIN_EXP - 1);
+/// assert_eq!(min_exp(8), 1 - i8::MAX as i32);
+/// assert_eq!(min_exp(9), 1 - u8::MAX as i32);
 /// assert_eq!(min_exp(11), -1022);   // f64
 /// assert_eq!(min_exp(11), f64::MIN_EXP - 1);
 /// assert_eq!(min_exp(15), -16382);  // f128
 /// assert_eq!(min_exp(19), -262142); // f256
 /// assert_eq!(min_exp(32), -2147483646);
+/// assert_eq!(min_exp(32), 1 - i32::MAX);
 /// ```
 pub const fn min_exp(exp_bits: usize) -> i32 {
-    if exp_bits < 2 || exp_bits > 32 {
+    let exp_bits @ 2..=32 = exp_bits else {
         panic!("exponent bits must be in 2..=32");
-    }
+    };
+
     if exp_bits == 32 {
         return -(i32::MAX - 1);
     }
-    -(2i32.pow((exp_bits - 1) as _) - 2)
+    // // 1 - 01...111
+    // 1 - ((1 << (exp_bits - 1)) - 1)
+    // -(2i32.pow((exp_bits - 1) as _) - 2)
+    1 - i32::all_ones(exp_bits - 1)
+}
+
+/// Calculate the value of exponent in an IEEE-754-like float with given exponent and length
+///
+/// This is simply equal to -[`max_exp`] or -`bias + exp_value` if `exp_value` is not 0 (minimum) or
+/// `2^{exp_bits} - 1` (maximum of the given bit space).  Special case of `exp_value` 0 returns
+/// [`min_exp`] and `exp_value` of `2^{exp_bits} - 1` returns that same maximum provided.
+///
+/// Note that `exp_value` is not a binary-encoded number. It's simply a collection of bits.
+/// An unsigned integer is chosen not to infurate the shifting rules of signed integers in Rust.
+///
+/// # Panics
+///
+/// If the given value is larger than the number of exponent bits, or if the given `exp_bits` are
+/// not in 2..=32 range.
+///
+/// ```rust,should_panic
+/// # use constrs::num::exp;
+/// exp(1, 0b10); // one bit exponent cannot have 0b10
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::exp;
+/// exp(0, 0);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::exp;
+/// exp(1, 0b0);
+/// ```
+///
+/// ```rust,should_panic
+/// # use constrs::num::exp;
+/// exp(33, 0b0_0000_0000_0000_0000_0000_0000_0000_0000);
+/// ```
+///
+/// # Examples
+///
+/// ```rust
+/// # use constrs::num::{exp, min_exp, max_exp, i32::all_ones};
+/// assert_eq!(exp(5, 0b00000), min_exp(5));
+/// assert_eq!(exp(5, 0b00000), -14);
+/// assert_eq!(exp(5, 0b00001), min_exp(5));
+/// assert_eq!(exp(5, 0b00001), -14);
+/// assert_eq!(exp(5, 0b01101), -2);
+/// assert_eq!(exp(5, 0b01110), -1);
+/// assert_eq!(exp(5, 0b01111), 0);
+/// assert_eq!(exp(5, 0b10000), 1);
+/// assert_eq!(exp(5, 0b11001), 10);
+/// assert_eq!(exp(5, 0b11110), 15);
+/// assert_eq!(exp(5, 0b11110), max_exp(5));
+///
+/// assert_eq!(exp(5, 0b11111), 31); // technically not an exponent, shows Inf or NaN
+/// assert_eq!(exp(5, 0b11111), 0b11111);
+/// assert_eq!(exp(5, 0b11111), all_ones(5));
+///
+/// // NOTE the final pattern is not the "maximum numerical value" but rather "all ones."
+/// assert_eq!(exp(32, 0xFFFF_FFFF), /* == */ all_ones(32));
+/// assert_ne!(exp(32, 0xFFFF_FFFF), /* != */ i32::MAX); // evidently, all ones of i32 isn't its max
+/// assert_eq!(exp(32, 0xFFFF_FFFF), /* == */ -1);       // in a signed integer is actually -1
+/// ```
+pub const fn exp(exp_bits: usize, exp_value: u32) -> i32 {
+    let exp_bits @ 2..=32 = exp_bits else {
+        panic!("exponent bits must be in 2..=32");
+    };
+
+    if exp_value == 0 {
+        return min_exp(exp_bits);
+    }
+    let all_ones = u32::all_ones(exp_bits);
+
+    if exp_value > all_ones {
+        panic!("exponent value is larger than the maximum of exponent bits");
+    }
+
+    let all_ones = u32::cast_signed(all_ones);
+    let exp_value = u32::cast_signed(exp_value);
+
+    if exp_value == all_ones {
+        all_ones
+    } else {
+        // (all_ones >> 1) is exactly as [`max_exp`] function
+        -(all_ones >> 1) + (exp_value & all_ones)
+    }
 }
 
 /// Calculate the maximum exponent in an IEEE-754-like float with given exponent bits.
 ///
-/// This is equal to `2^{EXP_BITS - 1} - 1` which equals to [`MAX_EXP`] minus one when the type is
-/// defined.
+/// This is equal to `2^{EXP_BITS - 1} - 1` (`111...10 - 01...111` in binary or a the maximum of
+/// `EXP_BITS - 1`) which equals to [`MAX_EXP`] minus one when the type is defined in Rust. This is
+/// also commonly referred to as the "bias."
 ///
 /// This is always positive but return [`prim@i32`] to mirror [`min_exp`].
 ///
@@ -299,21 +392,23 @@ pub const fn min_exp(exp_bits: usize) -> i32 {
 /// assert_eq!(max_exp(4), 7);
 /// assert_eq!(max_exp(5), 15);      // f16
 /// assert_eq!(max_exp(8), 127);     // f32
+/// assert_eq!(max_exp(8), i8::MAX as _);
 /// assert_eq!(max_exp(8), f32::MAX_EXP - 1);
+/// assert_eq!(max_exp(9), u8::MAX as _);
 /// assert_eq!(max_exp(11), 1023);   // f64
 /// assert_eq!(max_exp(11), f64::MAX_EXP - 1);
 /// assert_eq!(max_exp(15), 16383);  // f128
+/// assert_eq!(max_exp(16), i16::MAX as _);
+/// assert_eq!(max_exp(17), u16::MAX as _);
 /// assert_eq!(max_exp(19), 262143); // f256
 /// assert_eq!(max_exp(32), i32::MAX);
 /// ```
+#[doc(alias("exp_bias"))]
 pub const fn max_exp(exp_bits: usize) -> i32 {
-    if exp_bits < 2 || exp_bits > 32 {
+    let exp_bits @ 2..=32 = exp_bits else {
         panic!("exponent bits must be in 2..=32");
-    }
-    if exp_bits == 32 {
-        return i32::MAX;
-    }
-    2i32.pow((exp_bits - 1) as _) - 1
+    };
+    i32::all_ones(exp_bits - 1)
 }
 
 /// Same as [`char::to_digit`] but gets and puts [`prim@u8`].
