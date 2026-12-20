@@ -214,7 +214,7 @@ pub const fn significand_bits(bits: usize, exp_bits: usize) -> usize {
 /// equals to <code>[MIN_EXP]-1</code> when the type is defined.
 ///
 /// This is always negative. In IEEE-754, this is the exponent value of "all the exponent bits equal
-/// to 0."
+/// to 0." [`exp`] of 0 or 1 will yield the same results.
 ///
 /// [MIN_EXP]: f32::MIN_EXP
 ///
@@ -272,9 +272,13 @@ pub const fn min_exp(exp_bits: usize) -> i32 {
 
 /// Calculate the value of exponent in an IEEE-754-like float with given exponent and length
 ///
-/// This is simply equal to -[`max_exp`] or -`bias + exp_value` if `exp_value` is not 0 (minimum) or
-/// `2^{exp_bits} - 1` (maximum of the given bit space).  Special case of `exp_value` 0 returns
-/// [`min_exp`] and `exp_value` of `2^{exp_bits} - 1` returns that same maximum provided.
+/// This is simply equal to -[`max_exp`] or -`bias + exp_value` if `exp_value` is not 0 or 1
+/// (minimum) or `2^{exp_bits} - 1` (maximum of the given bit space).  Special case of `exp_value` 0
+/// and 1 returns [`min_exp`] and `exp_value` of `2^{exp_bits} - 1` returns that same maximum
+/// provided.
+///
+/// All this imply that the range of the output is from [`min_exp`] up to and including [`max_exp`]
+/// and the value of all ones in a given `exp_bits` binary number (encoding dependent).
 ///
 /// Note that `exp_value` is not a binary-encoded number. It's simply a collection of bits.
 /// An unsigned integer is chosen not to infurate the shifting rules of signed integers in Rust.
@@ -312,6 +316,7 @@ pub const fn min_exp(exp_bits: usize) -> i32 {
 /// assert_eq!(exp(5, 0b00000), -14);
 /// assert_eq!(exp(5, 0b00001), min_exp(5));
 /// assert_eq!(exp(5, 0b00001), -14);
+/// assert_eq!(exp(5, 0b00010), -13);
 /// assert_eq!(exp(5, 0b01101), -2);
 /// assert_eq!(exp(5, 0b01110), -1);
 /// assert_eq!(exp(5, 0b01111), 0);
@@ -334,8 +339,8 @@ pub const fn exp(exp_bits: usize, exp_value: u32) -> i32 {
         panic!("exponent bits must be in 2..=32");
     };
 
-    if exp_value == 0 {
-        return min_exp(exp_bits);
+    if exp_value < 2 {
+        return min_exp(exp_bits); // basically exp_value = 1 and continue;
     }
     let all_ones = u32::all_ones(exp_bits);
 
@@ -358,7 +363,8 @@ pub const fn exp(exp_bits: usize, exp_value: u32) -> i32 {
 ///
 /// This is equal to `2^{EXP_BITS - 1} - 1` (`111...10 - 01...111` in binary or a the maximum of
 /// `EXP_BITS - 1`) which equals to [`MAX_EXP`] minus one when the type is defined in Rust. This is
-/// also commonly referred to as the "bias."
+/// also commonly referred to as the "bias." This is equal to an input of `111...10` pattern to
+/// [`exp`].
 ///
 /// This is always positive but return [`prim@i32`] to mirror [`min_exp`].
 ///
