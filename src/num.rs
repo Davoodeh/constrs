@@ -15,6 +15,111 @@
 
 use crate::slice::{self, i};
 
+/// Custom properties of a given IEEE-754-like float.
+#[repr(transparent)]
+pub struct FloatContract {
+    /// Holds the information about the float in the specific format.
+    ///
+    /// For an `n` bit binary number, if the bit `n-1` is the Most Significant Bit (MSB) and `0` is
+    /// the Least Signicant Bit (LSB), this holds bits from `n-1` up to and including `n/2` for
+    /// significand ([`Self::significand_bits`]), holds bits `n/2+1` up to `1` for exponent
+    /// ([`Self::exp_bits`]) and bit `0` (LSB) for the signedness ([`Self::signedness`]).
+    ///
+    /// The number of bits required to hold the final instance is the sum of all the three fields
+    /// ([`Self::total_bits`]).
+    ///
+    /// All the values are held together not to enforce rules about overflowing.
+    pub encoding: u32,
+}
+
+impl FloatContract {
+    pub const F32: Self = FloatContract::new(true, 32, 23);
+
+    pub const fn new(signedness: bool, exp_bits: u16, explicit_significand_bits: u16) -> Self {
+        const EXP_BITS_MASK: u32 = const { (1 << u16::BITS) - 2 };
+        const {
+            assert!(EXP_BITS_MASK == 0x0000_FFFE);
+        }
+        Self {
+            encoding: ((explicit_significand_bits as u32) << u16::BITS)
+                | (((exp_bits as u32) << 1) & EXP_BITS_MASK)
+                | signedness as u32,
+        }
+    }
+
+    /// Whether the value can be negative (has a sign).
+    ///
+    /// See [`Self::SIGNEDNESS_BITS_MASK`].
+    pub const fn signedness(&self) -> bool {
+        self.encoding & 1 != 0
+    }
+
+    /// The number of bits making the `e` in `2^e`.
+    pub const fn exp_bits(&self) -> u16 {
+        const MASK: u32 = (1 << u16::BITS) - 2;
+        const { assert!(MASK == 0x0000_FFFE) }
+        ((self.encoding & MASK) >> 1) as u16
+    }
+
+    /// The number of bits making the fraction part of the number.
+    ///
+    /// This is a simple `EXP_BITS` = [`Self::total_bits`] - [`Self::significand_bits`] - [`Self::signedness`];
+    ///
+    /// For types that are standard like [`f32`], this is equal to [`MANTISSA_DIGITS`] minus 1.
+    ///
+    /// [`MANTISSA_DIGITS`]: f32::MANTISSA_DIGITS
+    ///
+    /// # Panics
+    ///
+    /// If the `bits` are smaller than `explicit_significand_bits + 1`.
+    ///
+    /// ```rust,should_panic
+    /// # use constrs::num::exp_bits;
+    /// exp_bits(0, 0);
+    /// ```
+    ///
+    /// ```rust,should_panic
+    /// # use constrs::num::exp_bits;
+    /// exp_bits(2, 2);
+    /// ```
+    ///
+    /// ```rust,should_panic
+    /// # use constrs::num::exp_bits;
+    /// exp_bits(2, 10);
+    /// ```
+    ///
+    /// ```rust,should_panic
+    /// # use constrs::num::exp_bits;
+    /// exp_bits(usize::MAX, usize::MAX);
+    /// ```
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use constrs::num::exp_bits;
+    /// assert_eq!(exp_bits(16, 10), 5);
+    /// assert_eq!(exp_bits(32, 23), 8);
+    /// assert_eq!(exp_bits(32, (f32::MANTISSA_DIGITS - 1) as _), 8);
+    /// assert_eq!(exp_bits(64, 52), 11);
+    /// assert_eq!(exp_bits(64, (f64::MANTISSA_DIGITS - 1) as _), 11);
+    /// assert_eq!(exp_bits(128, 112), 15);
+    /// assert_eq!(exp_bits(256, 236), 19);
+    /// ```
+    // TODO change to bits: u16, explicit_significand_bits: u16
+    //      reason being u8 is smaller for types like f256
+    pub const fn significand_bits(&self) -> u16 {
+        const MASK: u32 = ((1 << u16::BITS) - 1) << u16::BITS;
+        const { assert!(MASK == 0xFFFF_0000) }
+        ((self.encoding & MASK) >> u16::BITS) as u16
+    }
+
+    /// Total number of bits that this type occupies if instanciated.
+    pub const fn total_bits(&self) -> u32 {
+        // never overflows as 2^16 * 2 + 1 < 2^32
+        self.signedness() as u32 + self.exp_bits() as u32 + self.significand_bits() as u32
+    }
+}
+
 const fn panic_radix() -> ! {
     // assertion copied from [`char::to_digit`] source
     panic!("to_digit: invalid radix -- radix must be in the range 2 to 36 inclusive");
