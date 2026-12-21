@@ -1,4 +1,4 @@
-//! Holds helpers for number parsing and encoding.
+//! Holds helpers for primitive number parsing and encoding.
 //!
 //! Functions with no prefix are for decoding/parsing and functions with `encode_*` are for
 //! encoding.
@@ -361,7 +361,7 @@ pub const fn exp(exp_bits: usize, exp_value: u32) -> i32 {
 
 /// Calculate the maximum exponent in an IEEE-754-like float with given exponent bits.
 ///
-/// This is equal to `2^{EXP_BITS - 1} - 1` (`111...10 - 01...111` in binary or a the maximum of
+/// This is equal to `2^{EXP_BITS - 1} - 1` (`111...10 - 01...111` in binary for a maximum of
 /// `EXP_BITS - 1`) which equals to [`MAX_EXP`] minus one when the type is defined in Rust. This is
 /// also commonly referred to as the "bias." This is equal to an input of `111...10` pattern to
 /// [`exp`].
