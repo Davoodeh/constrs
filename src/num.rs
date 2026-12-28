@@ -15,6 +15,683 @@
 
 use crate::slice::{self, i};
 
+/// A copy of sort_unstable (quicksort) from std to work in const.
+///
+/// The source is from <https://doc.rust-lang.org/src/core/slice/sort/unstable/mod.rs.html#134> and
+/// <https://doc.rust-lang.org/src/core/slice/sort/unstable/quicksort.rs.html> and
+/// <https://doc.rust-lang.org/src/core/slice/sort/unstable/heapsort.rs.html>.
+///
+/// This is not optimized for general usecases.
+macro_rules! heapsort {
+    ($v:expr, |$ai:ident, $bi:ident| $e:expr) => {{
+        let v = $v;
+        let len = v.len();
+        // https://doc.rust-lang.org/src/core/slice/sort/unstable/quicksort.rs.html
+        let mut i = len + len / 2;
+        while i > 0 {
+            i -= 1;
+
+            let sift_idx = if i >= len {
+                i - len
+            } else {
+                v.swap(0, i);
+                0
+            };
+
+            // `sift_idx <= len` must be true for this section which is true,
+            // this corresponds to sift_down function in the original source.
+            {
+                let end = if i < len { i } else { len };
+                let v = &mut i!(mut v[..end]);
+                // sift_down(&mut v[..cmp::min(i, len)], sift_idx, is_less);
+                let mut node = sift_idx;
+                let len = v.len();
+                let v_base = v.as_mut_ptr();
+                loop {
+                    // Children of `node`.
+                    let mut child = 2 * node + 1;
+                    if child >= len {
+                        break;
+                    }
+
+                    // see the original source for this section
+                    unsafe {
+                        // Choose the greater child.
+                        if child + 1 < len {
+                            let $ai = *v_base.add(child);
+                            let $bi = *v_base.add(child + 1);
+                            let e: bool = $e; // ensure the closure-like returned e
+                            child += e as usize;
+                        }
+
+                        // Stop if the invariant holds at `node`.
+                        let $ai = *v_base.add(node);
+                        let $bi = *v_base.add(child);
+                        let e: bool = $e; // ensure the closure-like returned e
+                        if !e {
+                            break;
+                        }
+
+                        core::ptr::swap(v_base.add(node), v_base.add(child));
+                    }
+
+                    node = child;
+                }
+            }
+        }
+    }};
+}
+
+/// Create a pattern type for a given number collection.
+///
+/// The number of variants is limited to [`isize::MAX`] * size of `repr` (because of `VARIANTS`
+/// vector).
+// TODO export
+// TODO when exported use also a dedicated error and a try_from implementation
+macro_rules! define_valid_items_type {
+    (
+        $(
+            #[repr($ty:ty)]
+            $(#[$attrs:meta])*
+            $vis:vis enum $ident:ident {
+                $(
+                    $(#[$field_attrs:meta])*
+                    // TODO take only value and if positive make Px and negative Nx (inspired from
+                    //      typenum crate). Only if given explictly do it.
+                    //      an alternative syntax for it can be `enum $ident (u8 is 1 | 2 | ...)`;
+                    $field:ident = $value:expr $(,)?
+                )*
+            }
+        )+
+    ) => {$(
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        $(#[$attrs])*
+        $vis enum $ident {
+            $(
+                $(#[$field_attrs])*
+                $field = $value,
+            )*
+        }
+
+        impl $ident {
+            /// Holds the sorted (least to most) values of the enum variants.
+            pub const VARIANTS: [Self; const { [$($value,)*].len() }] = const {
+                let mut buf = [$(Self::$field,)*];
+                heapsort!(&mut buf, |a, b| a.as_inner() < b.as_inner());
+                buf
+            };
+
+            #[cfg(debug_assertions)]
+            const _TEST_VARIANTS_SORTED: () = const {
+                let mut i = 1;
+                while i < Self::VARIANTS.len() {
+                    if Self::VARIANTS[i - 1].as_inner() > Self::VARIANTS[i].as_inner() {
+                        panic!("variants not sorted correctly");
+                    }
+                    i += 1;
+                }
+            };
+
+            /// The minimum numeric value variant.
+            pub const MIN: Self = Self::VARIANTS[0];
+
+            /// The maximum numeric value variant.
+            pub const MAX: Self = Self::VARIANTS[Self::VARIANTS.len() - 1];
+
+            /// Search the index of this value in [`Self::VARIANTS`] sorted list.
+            const fn variant_index_search(&self) -> usize {
+                // TODO make this a binary search
+                let mut i = 0;
+                while i < Self::VARIANTS.len() {
+                    if Self::VARIANTS[i].as_inner() == self.as_inner() {
+                        return i;
+                    }
+                    i += 1;
+                }
+                panic!("not found (must be unreachable)")
+            }
+
+            /// Return the index of this value in [`Self::VARIANTS`] sorted list.
+            pub const fn variant_index(&self) -> usize {
+                match self {
+                    $(Self::$field => const { Self::$field.variant_index_search() },)*
+                }
+            }
+
+            /// Convert the raw value to a variant if valid.
+            pub const fn try_from_inner(value: $ty) -> Option<Self> {
+                match value {
+                    $($value => Some(Self::$field),)*
+                    _ => None,
+                }
+            }
+
+            /// Check every element and return true if all are valid.
+            const fn validate_slice(s: &[$ty]) -> bool {
+                // validate each item
+                let mut i = 0;
+                while i < s.len() {
+                    if Self::try_from_inner(s[i]).is_none() {
+                        return false;
+                    }
+                    i += 1;
+                }
+                true
+            }
+
+            /// Convert every element of the array (short-circuits on the first invalid).
+            pub const fn convert_inner_array<const N: usize>(arr: [$ty; N]) -> Result<[Self; N], [$ty; N]> {
+                if !Self::validate_slice(&arr) {
+                    return Err(arr);
+                }
+                // SAFETY: all the elements are validated
+                Ok(unsafe { Self::convert_inner_array_unchecked::<N>(arr)})
+            }
+
+            /// Cast every element of the slice (short-circuits on the first invalid).
+            pub const fn convert_inner_slice(s: &[$ty]) -> Option<&[Self]> {
+                if !Self::validate_slice(&s) {
+                    return None;
+                }
+                // SAFETY: all the elements are validated
+                Some(unsafe { Self::convert_inner_slice_unchecked(s)})
+            }
+
+            /// Cast every element of the slice (short-circuits on the first invalid).
+            pub const fn convert_inner_slice_mut(s: &mut [$ty]) -> Option<&mut [Self]> {
+                if !Self::validate_slice(&s) {
+                    return None;
+                }
+                // SAFETY: all the elements are validated
+                Some(unsafe { Self::convert_inner_slice_mut_unchecked(s)})
+            }
+
+            /// Create a new value promising it is a valid variant (`transmute`).
+            ///
+            /// # Safety
+            ///
+            /// The element must be valid ([`Self::try_from_inner`] must return [`Some`]).
+            pub const unsafe fn from_inner_unchecked(value: $ty) -> Self {
+                // SAFETY: User promised it's valid.
+                unsafe { core::mem::transmute::<$ty, Self>(value) }
+            }
+
+            /// Convert this array to another, promising all the elements are valid.
+            ///
+            /// # Safety
+            ///
+            /// All elements must be valid ([`Self::try_from_inner`] must return [`Some`]).
+            pub const unsafe fn convert_inner_array_unchecked<const N: usize>(arr: [$ty; N]) -> [Self; N] {
+                // SAFETY: User promised it's valid.
+                unsafe { *(arr.as_ptr() as *const [Self; N]) }
+            }
+
+            /// Convert this array to another, promising all the elements are valid.
+            pub const fn convert_array_inner<const N: usize>(arr: [Self; N]) -> [$ty; N] {
+                // SAFETY: All variants are valid inner types (transparent)
+                unsafe { *(arr.as_ptr() as *const [$ty; N]) }
+            }
+
+            /// Cast every element of the slice (short-circuits on the first invalid).
+            ///
+            /// # Safety
+            ///
+            /// All elements must be valid ([`Self::try_from_inner`] must return [`Some`]).
+            pub const unsafe fn convert_inner_slice_unchecked(s: &[$ty]) -> &[Self] {
+                // SAFETY: User promised it's valid.
+                unsafe { core::mem::transmute::<&[$ty], &[Self]>(s) }
+            }
+
+            /// Convert this array to another, promising all the elements are valid.
+            pub const fn convert_slice_inner(s: &[Self]) -> &[$ty] {
+                // SAFETY: All variants are valid inner types (transparent)
+                unsafe { core::mem::transmute::<&[Self], &[$ty]>(s) }
+            }
+
+            /// Cast every element of the slice (short-circuits on the first invalid).
+            ///
+            /// # Safety
+            ///
+            /// All elements must be valid ([`Self::try_from_inner`] must return [`Some`]).
+            pub const unsafe fn convert_inner_slice_mut_unchecked(s: &mut [$ty]) -> &mut [Self] {
+                // SAFETY: User promised it's valid.
+                unsafe { core::mem::transmute::<&mut [$ty], &mut [Self]>(s) }
+            }
+
+            /// Cast every element of the slice (short-circuits on the first invalid).
+            pub const fn convert_slice_inner_mut(s: &mut [Self]) -> &mut [$ty] {
+                // SAFETY: All variants are valid inner types (transparent)
+                unsafe { core::mem::transmute::<&mut [Self], &mut [$ty]>(s) }
+            }
+
+            /// Get the inner value of the struct.
+            pub const fn as_inner(self) -> $ty {
+                self as $ty
+            }
+
+            /// Return the next value before (smaller than) this.
+            pub const fn next_down(&self) -> Option<Self> {
+                let index = self.variant_index();
+                if index == 0 {
+                    return None;
+                }
+                Some(Self::VARIANTS[index - 1])
+            }
+
+            /// [`Self::next_down`] but panics if the value is the smallest.
+            pub const fn next_down_unchecked(&self) -> Self {
+                 // 0 - 1, if wrapped in release, it will be usize::MAX which is an impossible index
+                 // as indices in go up to isize::MAX so this will panic regardless and consistently
+                Self::VARIANTS[self.variant_index() - 1]
+            }
+
+            /// Return the next value after (greater than) this.
+            pub const fn next_up(&self) -> Option<Self> {
+                let index = self.variant_index();
+                if index == const { Self::VARIANTS.len() - 1 } {
+                    return None;
+                }
+                Some(Self::VARIANTS[index + 1])
+            }
+
+            /// [`Self::next_down`] but panics if the value is the largest.
+            pub const fn next_up_unchecked(&self) -> Self {
+                // either overflows or misses which panics regardless and consistently
+                Self::VARIANTS[self.variant_index() + 1]
+            }
+        }
+
+        impl From<$ident> for $ty {
+            fn from(value: $ident) -> $ty {
+                value.as_inner()
+            }
+        }
+    )+};
+}
+
+/// Create a pattern type for a given number range (`pattern_num`, `pattern_type`).
+///
+/// Do not use this for patterns like unsigned `1..`. For unsigned greater than 1 patterns use the
+/// standard `NonZero` types.
+///
+/// Do not used this for types like `..` (or `..=`). Use the primitive instead.
+///
+/// See <https://github.com/rust-lang/rust/issues/123646> and
+/// <https://github.com/rust-lang/rust/pull/120131>. See also
+/// <https://dev-doc.rust-lang.org/stable/src/core/num/niche_types.rs.html>.
+// TODO export
+macro_rules! define_valid_range_type {
+    (__ $max:expr, $ty:expr) => {
+        $max
+    };
+
+    (__ ,$ty:expr) => {
+        $ty
+    };
+
+    // TODO add support for named fields.
+    (
+        $(
+            $(#[$attrs:meta])*
+            $vis:vis struct $ident:ident(
+                $(#[$field_attrs:meta])*
+                $ty:ident is $($start:literal)? ..= $($end:expr)?
+            );
+        )+
+    ) => {$(
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[repr(transparent)]
+        $(#[$attrs])*
+        $vis struct $ident($(#[$field_attrs])* $ty);
+
+        impl $ident {
+            /// The minimum acceptable value.
+            pub const MIN: Self = Self(define_valid_range_type!(__ $($start)?, <$ty>::MIN));
+
+            /// The maximum acceptable value.
+            pub const MAX: Self = Self(define_valid_range_type!(__ $($end)?, <$ty>::MAX));
+
+            /// Create a new value promising it is valid (as if given to [`Self::try_from_inner`]).
+            ///
+            /// # Safety
+            ///
+            /// The variant must be valid ([`Self::try_from_inner`] must return [`Some`]).
+            pub const unsafe fn from_inner_unchecked(value: $ty) -> Self {
+                Self(value)
+            }
+
+            /// Create a new value if between [`Self::MIN`] and [`Self::MAX`]
+            pub const fn try_from_inner(value: $ty) -> Option<Self> {
+                $(if value < $start {
+                    return None;
+                })?
+                $(if value > $end {
+                   return None;
+                })?
+                // SAFETY: value range checked
+                Some(unsafe { Self::from_inner_unchecked(value) })
+            }
+
+            /// Create a value and if \<[`Self::MIN`] use that or \>[`Self::MAX`] use that
+            pub const fn from_inner_saturating(value: $ty) -> Self {
+                $(if value < $start {
+                    return Self::MIN;
+                })?
+                $(if value > $end {
+                    return Self::MAX;
+                })?
+                // SAFETY: just saturated to the valid range.
+                unsafe { Self::from_inner_unchecked(value) }
+            }
+
+            /// Get the inner value of the struct.
+            pub const fn as_inner(self) -> $ty {
+                self.0
+            }
+
+            /// Get the reference to the inner value of the struct.
+            pub const fn as_inner_ref(&self) -> &$ty {
+                &self.0
+            }
+        }
+
+        impl From<$ident> for $ty {
+            fn from(value: $ident) -> $ty {
+                value.as_inner()
+            }
+        }
+    )+};
+}
+
+define_valid_range_type! {
+    /// Reference of the decode function which must support all the values in the range given.
+    ///
+    /// The range is taken from the standard functions like [`char::from_digit`].
+    pub struct EncodeRadix(u8 is ..=36);
+
+    /// Reference of the encode function which must support all the values in the range given.
+    ///
+    /// The range is taken from the standard functions like [`char::to_digit`].
+    pub struct DecodeRadix(u8 is 2..=36);
+}
+
+macro_rules! impl_radix_aliases {
+    ($ty:ident is 2..=36) => {
+        impl_radix_aliases!{
+            impl $ty {
+                impl_radix_aliases!(items 2..=36);
+            }
+        }
+    };
+
+    ($ty:ident is 0..=36) => {
+        impl_radix_aliases!{
+            impl $ty {
+                impl_radix_aliases!(items 0..=1);
+                impl_radix_aliases!(items 2..=36);
+            }
+        }
+    };
+
+    (impl $ty:ty { $($tt:tt)* }) => {
+        /// Aliases for safe radix values.
+        ///
+        /// The names are taken from:
+        /// - <https://www.davesfunstuff.com/b-numbers/basenumbers.htm>
+        /// - <https://en.wikipedia.org/wiki/List_of_numeral_systems>
+        /// - <https://en.wikipedia.org/wiki/0_(number)>, <https://en.wikipedia.org/wiki/1_(number)>,
+        ///   <https://en.wikipedia.org/wiki/2_(number)>, <https://en.wikipedia.org/wiki/3_(number)>,
+        ///   <https://en.wikipedia.org/wiki/4_(number)>, <https://en.wikipedia.org/wiki/5_(number)>,
+        ///   <https://en.wikipedia.org/wiki/6_(number)>, <https://en.wikipedia.org/wiki/7_(number)>,
+        ///   <https://en.wikipedia.org/wiki/8_(number)>, <https://en.wikipedia.org/wiki/9_(number)>,
+        ///   <https://en.wikipedia.org/wiki/10_(number)>, <https://en.wikipedia.org/wiki/11_(number)>,
+        ///   <https://en.wikipedia.org/wiki/12_(number)>, <https://en.wikipedia.org/wiki/13_(number)>,
+        ///   <https://en.wikipedia.org/wiki/14_(number)>, <https://en.wikipedia.org/wiki/15_(number)>,
+        ///   <https://en.wikipedia.org/wiki/16_(number)>, <https://en.wikipedia.org/wiki/17_(number)>,
+        ///   <https://en.wikipedia.org/wiki/18_(number)>, <https://en.wikipedia.org/wiki/19_(number)>,
+        ///   <https://en.wikipedia.org/wiki/20_(number)>, <https://en.wikipedia.org/wiki/21_(number)>,
+        ///   <https://en.wikipedia.org/wiki/22_(number)>, <https://en.wikipedia.org/wiki/23_(number)>,
+        ///   <https://en.wikipedia.org/wiki/24_(number)>, <https://en.wikipedia.org/wiki/25_(number)>,
+        ///   <https://en.wikipedia.org/wiki/26_(number)>, <https://en.wikipedia.org/wiki/27_(number)>,
+        ///   <https://en.wikipedia.org/wiki/28_(number)>, <https://en.wikipedia.org/wiki/29_(number)>,
+        ///   <https://en.wikipedia.org/wiki/30_(number)>, <https://en.wikipedia.org/wiki/31_(number)>,
+        ///   <https://en.wikipedia.org/wiki/32_(number)>, <https://en.wikipedia.org/wiki/33_(number)>,
+        ///   <https://en.wikipedia.org/wiki/34_(number)>, <https://en.wikipedia.org/wiki/35_(number)>
+        ///   and <https://en.wikipedia.org/wiki/36_(number)>.
+        impl $ty {
+            $($tt)*
+        }
+    };
+
+    (items 0..=1) => {
+        /// Base 0 (a.k.a. `NULLARY`).
+        #[doc(alias("NULLARY"))]
+        pub const P0: Self = Self::try_from_inner(0).unwrap();
+
+        /// Base 1 (a.k.a. `UNARY`).
+        #[doc(alias("UNARY"))]
+        pub const P1: Self = Self::try_from_inner(1).unwrap();
+    };
+
+    (items 2..=36) => {
+        /// Base 2 (a.k.a. `BINARY`, `DUAL`).
+        #[doc(alias("BINARY", "DUAL"))]
+        pub const P2: Self = Self::try_from_inner(2).unwrap();
+
+        /// Base 3 (a.k.a. `TERNARY`, `TRINARY`).
+        #[doc(alias("TERNARY", "TRINARY"))]
+        pub const P3: Self = Self::try_from_inner(3).unwrap();
+
+        /// Base 4 (a.k.a. `QUATERNARY`).
+        #[doc(alias("QUATERNARY"))]
+        pub const P4: Self = Self::try_from_inner(4).unwrap();
+
+        /// Base 5 (a.k.a. `QUINARY`, `PENTAL`, `QUINTERNARY`).
+        #[doc(alias("QUINARY", "PENTAL", "QUINTERNARY"))]
+        pub const P5: Self = Self::try_from_inner(5).unwrap();
+
+        /// Base 6 (a.k.a. `SENARY`, `SEXIMAL`, `HEXIMAL`).
+        #[doc(alias("SENARY", "SEXIMAL", "HEXIMAL"))]
+        pub const P6: Self = Self::try_from_inner(6).unwrap();
+
+        /// Base 7 (a.k.a. `SEPTENARY`, `SEPTIMAL`).
+        #[doc(alias("SEPTENARY", "SEPTIMAL"))]
+        pub const P7: Self = Self::try_from_inner(7).unwrap();
+
+        /// Base 8 (a.k.a. `OCTAL`, `OCTONAL`, `OCTONARY`, `OCTIMAL`).
+        #[doc(alias("OCTAL", "OCTONAL", "OCTONARY", "OCTIMAL"))]
+        pub const P8: Self = Self::try_from_inner(8).unwrap();
+
+        /// Base 9 (a.k.a. `NONARY`, `NONAL`).
+        #[doc(alias("NONARY", "NONAL"))]
+        pub const P9: Self = Self::try_from_inner(9).unwrap();
+
+        /// Base 10 (a.k.a. `DENARY`, `DECIMAL`, `BIQUINARY`).
+        #[doc(alias("DENARY", "DECIMAL", "BIQUINARY"))]
+        pub const P10: Self = Self::try_from_inner(10).unwrap();
+
+        /// Base 11.
+        #[doc(alias("UNDENARY", "UNDECIMAL", "UNODECIMAL", "UNIDECIMAL", "ELEVENARY"))]
+        pub const P11: Self = Self::try_from_inner(11).unwrap();
+
+        /// Base 12 (a.k.a. `DUODECIMAL`, `DOZENAL`, `DUODENARY`, `BISEXIMAL`).
+        #[doc(alias("DUODECIMAL", "DOZENAL", "DUODENARY", "BISEXIMAL"))]
+        pub const P12: Self = Self::try_from_inner(12).unwrap();
+
+        /// Base 13 (a.k.a. `TREDECIMAL`, `TRIDECIMAL`, `TRIDENARY`, `TRISKADECIMAL`).
+        #[doc(alias("TREDECIMAL", "TRIDECIMAL", "TRIDENARY", "TRISKADECIMAL"))]
+        pub const P13: Self = Self::try_from_inner(13).unwrap();
+
+        /// Base 14 (a.k.a. `TETRADECIMAL`, `QUATTUORDECIMAL`, `QUADRODECIMAL`, `QUADADECIMAL`, `BISEPTENARY`, `BISEPTIMAL`).
+        #[doc(alias(
+            "TETRADECIMAL",
+            "QUATTUORDECIMAL",
+            "QUADRODECIMAL",
+            "QUADADECIMAL",
+            "BISEPTENARY",
+            "BISEPTIMAL",
+        ))]
+        pub const P14: Self = Self::try_from_inner(14).unwrap();
+
+        /// Base 15 (a.k.a. `QUINDECIMAL`, `PENTADECIMAL`, `TRIQUINARY`).
+        #[doc(alias("QUINDECIMAL", "PENTADECIMAL", "TRIQUINARY"))]
+        pub const P15: Self = Self::try_from_inner(15).unwrap();
+
+        /// Base 16 (a.k.a. `HEXADECIMAL`, `SEXADECIMAL`, `SEDECIMAL`).
+        #[doc(alias("HEXADECIMAL", "SEXADECIMAL", "SEDECIMAL"))]
+        pub const P16: Self = Self::try_from_inner(16).unwrap();
+
+        /// Base 17 (a.k.a. `HEPTADECIMAL`, `SEPTENDECIMAL`, `SUBOPTIMAL`).
+        #[doc(alias("HEPTADECIMAL", "SEPTENDECIMAL", "SUBOPTIMAL"))]
+        pub const P17: Self = Self::try_from_inner(17).unwrap();
+
+        /// Base 18 (a.k.a. `OCTADECIMAL`, `OCTODECIMAL`, `TRISEXIMAL`, `BINONARY`).
+        #[doc(alias("OCTADECIMAL", "OCTODECIMAL", "TRISEXIMAL", "BINONARY"))]
+        pub const P18: Self = Self::try_from_inner(18).unwrap();
+
+        /// Base 19 (a.k.a. `ENNEADECIMAL`, `UNDEVICEMAL`, `NONADECIMAL`, `DECENNOVAL`, `UNTRISEXIMAL`).
+        #[doc(alias("ENNEADECIMAL", "UNDEVICEMAL", "NONADECIMAL", "DECENNOVAL", "UNTRISEXIMAL"))]
+        pub const P19: Self = Self::try_from_inner(19).unwrap();
+
+        /// Base 20 (a.k.a. `VIGESIMAL`).
+        #[doc(alias("VIGESIMAL"))]
+        pub const P20: Self = Self::try_from_inner(20).unwrap();
+
+        /// Base 21 (a.k.a. `UNVIGESIMAL`, `UNOVIGESIMAL`, `UNIVIGESIMAL`, `TRISEPTIMAL`).
+        #[doc(alias("UNVIGESIMAL", "UNOVIGESIMAL", "UNIVIGESIMAL", "TRISEPTIMAL"))]
+        pub const P21: Self = Self::try_from_inner(21).unwrap();
+
+        /// Base 22 (a.k.a. `DUOVIGESIMAL`, `BIELEVENARY`).
+        #[doc(alias("DUOVIGESIMAL", "BIELEVENARY"))]
+        pub const P22: Self = Self::try_from_inner(22).unwrap();
+
+        /// Base 23 (a.k.a. `TREVIGESIMAL`, `TRIVIGESIMAL`, `TRIOVIGESIMAL`, `UNBIELEVENARY`).
+        #[doc(alias("TREVIGESIMAL", "TRIVIGESIMAL", "TRIOVIGESIMAL", "UNBIELEVENARY"))]
+        pub const P23: Self = Self::try_from_inner(23).unwrap();
+
+        /// Base 24 (a.k.a. `TETRAVIGESIMAL`, `QUADRAVIGESIMAL`, `QUADROVIGESIMAL`, `TETRASEXIMAL`).
+        #[doc(alias("TETRAVIGESIMAL", "QUADRAVIGESIMAL", "QUADROVIGESIMAL", "TETRASEXIMAL"))]
+        pub const P24: Self = Self::try_from_inner(24).unwrap();
+
+        /// Base 25 (a.k.a. `PENTAVIGESIMAL`, `PENTAQUINARY`).
+        #[doc(alias("PENTAVIGESIMAL", "PENTAQUINARY"))]
+        pub const P25: Self = Self::try_from_inner(25).unwrap();
+
+        /// Base 26 (a.k.a. `HEXAVIGESIMAL`, `SEXAVIGESIMAL`).
+        #[doc(alias("HEXAVIGESIMAL", "SEXAVIGESIMAL"))]
+        pub const P26: Self = Self::try_from_inner(26).unwrap();
+
+        /// Base 27 (a.k.a. `SEPTEMVIGESIMAL`, `HEPTAVIGESIMAL`, `TRINONARY`).
+        #[doc(alias("SEPTEMVIGESIMAL", "HEPTAVIGESIMAL", "TRINONARY"))]
+        pub const P27: Self = Self::try_from_inner(27).unwrap();
+
+        /// Base 28 (a.k.a. `OCTOVIGESIMAL`, `TETRASEPTIMAL`).
+        #[doc(alias("OCTOVIGESIMAL", "TETRASEPTIMAL"))]
+        pub const P28: Self = Self::try_from_inner(28).unwrap();
+
+        /// Base 29 (a.k.a. `ENNEAVIGESIMAL`, `NOVOVIGESIMAL`, `NONAVIGESIMAL`, `UNTETRASEPTIMAL`).
+        #[doc(alias("ENNEAVIGESIMAL", "NOVOVIGESIMAL", "NONAVIGESIMAL", "UNTETRASEPTIMAL"))]
+        pub const P29: Self = Self::try_from_inner(29).unwrap();
+
+        /// Base 30 (a.k.a. `TRIGESIMAL`, `PENTASEXIMAL`).
+        #[doc(alias("TRIGESIMAL", "PENTASEXIMAL"))]
+        pub const P30: Self = Self::try_from_inner(30).unwrap();
+
+        /// Base 31 (a.k.a. `UNITRIGESIMAL`, `UNTRIGESIMAL`, `UNOTRIGESIMAL`, `UNPENTASEXIMAL`).
+        #[doc(alias("UNITRIGESIMAL", "UNTRIGESIMAL", "UNOTRIGESIMAL", "UNPENTASEXIMAL"))]
+        pub const P31: Self = Self::try_from_inner(31).unwrap();
+
+        /// Base 32 (a.k.a. `DUOTRIGESIMAL`, `TETROCTAL`).
+        #[doc(alias("DUOTRIGESIMAL", "TETROCTAL"))]
+        pub const P32: Self = Self::try_from_inner(32).unwrap();
+
+        /// Base 33 (a.k.a. `TRITRIGESIMAL`, `TRIELEVENARY`).
+        #[doc(alias("TRITRIGESIMAL", "TRIELEVENARY"))]
+        pub const P33: Self = Self::try_from_inner(33).unwrap();
+
+        /// Base 34 (a.k.a. `TETRATRIGESIMAL`, `BISUBOPTIMAL`).
+        #[doc(alias("TETRATRIGESIMAL", "BISUBOPTIMAL"))]
+        pub const P34: Self = Self::try_from_inner(34).unwrap();
+
+        /// Base 35 (a.k.a. `PENTATRIGESIMAL`, `PENTASEPTIMAL`).
+        #[doc(alias("PENTATRIGESIMAL", "PENTASEPTIMAL"))]
+        pub const P35: Self = Self::try_from_inner(35).unwrap();
+
+        /// Base 36 (a.k.a. `HEXATRIGESIMAL`, `HEXATRIDECIMAL`, `SEXATRIGESIMAL`, `NIFTIMAL`).
+        #[doc(alias("HEXATRIGESIMAL", "HEXATRIDECIMAL", "SEXATRIGESIMAL", "NIFTIMAL"))]
+        pub const P36: Self = Self::try_from_inner(36).unwrap();
+    };
+}
+
+impl_radix_aliases!(DecodeRadix is 2..=36);
+
+impl_radix_aliases!(EncodeRadix is 0..=36);
+
+impl DecodeRadix {
+    /// Get the logarithm 2 of the value.
+    #[rustfmt::skip]
+    pub const fn log2(&self) -> f64 {
+        // for i in 2..=36 { println!("{:?},", (i as f64).log2()) }
+        [
+            1.0, 1.584962500721156, 2.0, 2.321928094887362, 2.584962500721156, 2.807354922057604,
+            3.0, 3.169925001442312, core::f64::consts::LOG2_10, 3.4594316186372973, 3.584962500721156,
+            3.700439718141092, 3.807354922057604, 3.9068905956085187, 4.0, 4.087462841250339,
+            4.169925001442312, 4.247927513443585, 4.321928094887363, 4.392317422778761,
+            4.459431618637297, 4.523561956057013, 4.584962500721156, 4.643856189774724,
+            4.700439718141092, 4.754887502163468, 4.807354922057604, 4.857980995127572,
+            4.906890595608519, 4.954196310386875, 5.0, 5.044394119358453, 5.087462841250339,
+            5.129283016944966, 5.169925001442312,
+        ][self.as_inner() as usize - 2]
+    }
+
+    /// Return the number of digits for the maximum of `(2^bits) - 1` in this radix.
+    // TODO make the results a dedicated type, u8 is 0..=255 this is 1..=161
+    pub const fn digits(&self, bits: u8) -> u8 {
+        // less than 1 bit will fit in any of base (since min is 2)
+        if bits < Self::MIN.as_inner() {
+            return 1;
+        }
+
+        /// Integers for which the exact value is calculated instead of the float approximation.
+        type SimpleInt = usize; // u16 and u64 both pass tests (TODO benchmark)
+
+        if self.as_inner() == 2 {
+            bits
+        } else if bits <= SimpleInt::BITS as u8 {
+            // since the value is small enough, just get the number which is
+            // `log_r(2^bits-1).floor() + 1`
+            let max: SimpleInt = SimpleInt::MAX >> (SimpleInt::BITS as u8 - bits);
+            (max.ilog(self.as_inner() as _)) as u8 + 1
+        } else {
+            // in larger bits (16 and above), log_r(2^bits) is good enough compared to the exact
+            // log_r(2^bits-1).  Which approximates to `(bits / log2(radix)).ceil()`
+            let digits_exact = (bits as f64) / self.log2();
+            // HACK ceil is available in 1.90.0 and onwrads
+            let ceil_addition = ((digits_exact as u8 as f64) != digits_exact) as u8;
+            digits_exact as u8 + ceil_addition
+        }
+    }
+
+    /// Create a table for the number of given bits.
+    ///
+    /// The returned table will have index 0 equal to the number of digits required for radix 2 (0 +
+    /// 2), index 1 will equal to the number of digits required for radix 3 (1 + 2) and so forth.
+    pub const fn digits_table(
+        bits: u8,
+    ) -> [u8; (Self::MAX.as_inner() - Self::MIN.as_inner()) as usize] {
+        const { assert!(Self::MIN.as_inner() == 2 && Self::MAX.as_inner() == 36) };
+        let mut arr = [0u8; 34]; // 0 and 1 are not radices (34 = 36 - 2 = max - min).
+
+        let mut i = 0; // skip the first (binary) base
+        while i < arr.len() {
+            arr[i] = unsafe { Self::from_inner_unchecked(i as u8 + 2) }.digits(bits);
+            i += 1;
+        }
+
+        arr
+    }
+}
+
 /// Custom properties of a given IEEE-754-like float.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FloatContract {
@@ -77,34 +754,12 @@ impl FloatContract {
     }
 }
 
-const fn panic_radix() -> ! {
-    // assertion copied from [`char::to_digit`] source
-    panic!("to_digit: invalid radix -- radix must be in the range 2 to 36 inclusive");
-}
-
-const fn assert_radix(radix: u8) {
-    if radix < 2 || radix > 36 {
-        panic_radix()
-    }
-}
-
-const fn encode_panic_radix() -> ! {
-    panic!("from_digit: radix is too high (maximum 36)");
-}
-
-const fn encode_assert_radix(radix: u8) {
-    // assertion copied from [`char::from_digit`] source
-    if radix > 36 {
-        encode_panic_radix()
-    }
-}
-
 /// Create an ASCII character from a number (taken from [`char::from_digit`] without check).
 ///
 /// See also [`digit`] for a radix aware version.
 ///
 /// The given number is assumed to be valid and the radix is assumed to be the maximum (based on
-/// [`char::from_digit`]) which is a radix of 36 (largest digit of `z`).
+/// [`char::from_digit`]) which is a radix of [36](EncodeRadix::P36) (largest digit of `z`).
 ///
 /// If the promise is not kept, the value may overflow. While stable and not causing any
 /// undefined behavior (it's safe), it is not intended to be used like this.
@@ -140,26 +795,16 @@ pub const fn encode_digit_unchecked(v: u8) -> u8 {
 ///
 /// For a radix unaware version use [`encode_digit_unchecked`] if the radix surely does not panic.
 ///
-/// # Panics
-///
-/// The same as [`char::from_digit`]: "Panics if given a radix larger than 36."
-///
 /// ```rust
-/// # use constrs::num::encode_digit;
-/// assert_eq!(encode_digit(0, 0),   None);
-/// assert_eq!(encode_digit(0, 1),   Some(b'0'));
-/// assert_eq!(encode_digit(1, 1),   None);
-/// assert_eq!(encode_digit(0, 36),  Some(b'0'));
-/// assert_eq!(encode_digit(35, 36), Some(b'z'));
+/// # use constrs::num::{EncodeRadix, encode_digit};
+/// assert_eq!(encode_digit(0,  EncodeRadix::P0),  None); // to keep symmetry with char::from_digit
+/// assert_eq!(encode_digit(0,  EncodeRadix::P1),  Some(b'0'));
+/// assert_eq!(encode_digit(1,  EncodeRadix::P1),  None);
+/// assert_eq!(encode_digit(0,  EncodeRadix::P36), Some(b'0'));
+/// assert_eq!(encode_digit(35, EncodeRadix::P36), Some(b'z'));
 /// ```
-///
-/// ```rust,should_panic
-/// # use constrs::num::encode_digit;
-/// encode_digit(0, 37); // panics
-/// ```
-pub const fn encode_digit(v: u8, radix: u8) -> Option<u8> {
-    encode_assert_radix(radix);
-    if v < radix {
+pub const fn encode_digit(v: u8, radix: EncodeRadix) -> Option<u8> {
+    if v < radix.as_inner() {
         Some(encode_digit_unchecked(v))
     } else {
         None
@@ -376,28 +1021,9 @@ pub const fn max_exp(exp_bits: usize) -> i32 {
 }
 
 /// Same as [`char::to_digit`] but gets and puts [`prim@u8`].
-///
-/// # Panics
-///
-/// The same as [`char::to_digit`]: "Panics if given a radix smaller than 2 or larger than 36."
-///
-/// ```rust,should_panic
-/// # use constrs::num::digit;
-/// digit(0, 0); // panics
-/// ```
-///
-/// ```rust,should_panic
-/// # use constrs::num::digit;
-/// digit(0, 1); // panics
-/// ```
-///
-/// ```rust,should_panic
-/// # use constrs::num::digit;
-/// digit(0, 37); // panics
-/// ```
-pub const fn digit(c: u8, radix: u8) -> Option<u8> {
+pub const fn digit(c: u8, radix: DecodeRadix) -> Option<u8> {
     // source taken from [`char::to_digit`]
-    assert_radix(radix);
+    let radix = radix.as_inner();
     let value = if c > b'9' && radix > 10 {
         (c.wrapping_sub(b'A') & !0x20) + 10
     } else {
@@ -423,17 +1049,18 @@ pub const fn digit_unchecked(c: u8) -> u8 {
 /// # Examples
 ///
 /// ```rust
-/// # use constrs::num::prefix_len;
-/// assert_eq!(prefix_len(b"",     10), 0);
-/// assert_eq!(prefix_len(b"0",    10), 1);
-/// assert_eq!(prefix_len(b"00",   10), 2);
-/// assert_eq!(prefix_len(b"10",   10), 2);
-/// assert_eq!(prefix_len(b"10A",  10), 2);
-/// assert_eq!(prefix_len(b"010",  10), 3);
-/// assert_eq!(prefix_len(b"010A", 10), 3);
-/// assert_eq!(prefix_len(b"999999999999999999999999999999", 10), 30);
+/// # use constrs::num::{DecodeRadix, prefix_len};
+/// let r = DecodeRadix::P10;
+/// assert_eq!(prefix_len(b"",     r), 0);
+/// assert_eq!(prefix_len(b"0",    r), 1);
+/// assert_eq!(prefix_len(b"00",   r), 2);
+/// assert_eq!(prefix_len(b"10",   r), 2);
+/// assert_eq!(prefix_len(b"10A",  r), 2);
+/// assert_eq!(prefix_len(b"010",  r), 3);
+/// assert_eq!(prefix_len(b"010A", r), 3);
+/// assert_eq!(prefix_len(b"999999999999999999999999999999", r), 30);
 /// ```
-pub const fn prefix_len(s: &[u8], radix: u8) -> usize {
+pub const fn prefix_len(s: &[u8], radix: DecodeRadix) -> usize {
     slice::prefix_matching_len!(s, |c| digit(*c, radix).is_some())
 }
 
@@ -452,18 +1079,19 @@ pub const fn zero_prefix_len(s: &[u8]) -> usize {
 /// # Examples
 ///
 /// ```rust
-/// # use constrs::num::prefix_span;
-/// assert_eq!(prefix_span(b"a",    10), (0, 0));
-/// assert_eq!(prefix_span(b"",     10), (0, 0));
-/// assert_eq!(prefix_span(b"0",    10), (1, 1));
-/// assert_eq!(prefix_span(b"00",   10), (2, 2));
-/// assert_eq!(prefix_span(b"10",   10), (0, 2));
-/// assert_eq!(prefix_span(b"10A",  10), (0, 2));
-/// assert_eq!(prefix_span(b"010",  10), (1, 3));
-/// assert_eq!(prefix_span(b"010A", 10), (1, 3));
-/// assert_eq!(prefix_span(b"999999999", 10), (0, 9));
+/// # use constrs::num::{DecodeRadix, prefix_span};
+/// let r = DecodeRadix::P10;
+/// assert_eq!(prefix_span(b"a",    r), (0, 0));
+/// assert_eq!(prefix_span(b"",     r), (0, 0));
+/// assert_eq!(prefix_span(b"0",    r), (1, 1));
+/// assert_eq!(prefix_span(b"00",   r), (2, 2));
+/// assert_eq!(prefix_span(b"10",   r), (0, 2));
+/// assert_eq!(prefix_span(b"10A",  r), (0, 2));
+/// assert_eq!(prefix_span(b"010",  r), (1, 3));
+/// assert_eq!(prefix_span(b"010A", r), (1, 3));
+/// assert_eq!(prefix_span(b"999999999", r), (0, 9));
 /// ```
-pub const fn prefix_span(s: &[u8], radix: u8) -> (usize, usize) {
+pub const fn prefix_span(s: &[u8], radix: DecodeRadix) -> (usize, usize) {
     let zeros = zero_prefix_len(s);
     let non_zeros = prefix_len(i!(s[zeros..]), radix);
     (zeros, zeros + non_zeros)
@@ -475,18 +1103,19 @@ pub const fn prefix_span(s: &[u8], radix: u8) -> (usize, usize) {
 /// [`prefix_span`].
 ///
 /// ```rust
-/// # use constrs::num::span;
-/// assert_eq!(span(b"a",    10), None);
-/// assert_eq!(span(b"",     10), Some(0));
-/// assert_eq!(span(b"0",    10), Some(1));
-/// assert_eq!(span(b"00",   10), Some(2));
-/// assert_eq!(span(b"10",   10), Some(0));
-/// assert_eq!(span(b"10A",  10), None);
-/// assert_eq!(span(b"010",  10), Some(1));
-/// assert_eq!(span(b"010A", 10), None);
-/// assert_eq!(span(b"999999999", 10), Some(0));
+/// # use constrs::num::{DecodeRadix, span};
+/// let r = DecodeRadix::P10;
+/// assert_eq!(span(b"a",    r), None);
+/// assert_eq!(span(b"",     r), Some(0));
+/// assert_eq!(span(b"0",    r), Some(1));
+/// assert_eq!(span(b"00",   r), Some(2));
+/// assert_eq!(span(b"10",   r), Some(0));
+/// assert_eq!(span(b"10A",  r), None);
+/// assert_eq!(span(b"010",  r), Some(1));
+/// assert_eq!(span(b"010A", r), None);
+/// assert_eq!(span(b"999999999", r), Some(0));
 /// ```
-pub const fn span(s: &[u8], radix: u8) -> Option<usize> {
+pub const fn span(s: &[u8], radix: DecodeRadix) -> Option<usize> {
     let (zeros, len) = prefix_span(s, radix);
     if s.len() != len {
         return None;
@@ -499,17 +1128,18 @@ pub const fn span(s: &[u8], radix: u8) -> Option<usize> {
 /// # Examples
 ///
 /// ```rust
-/// # use constrs::num::non_zero_prefix_len;
-/// assert_eq!(non_zero_prefix_len(b"",     10), 0);
-/// assert_eq!(non_zero_prefix_len(b"0",    10), 0);
-/// assert_eq!(non_zero_prefix_len(b"00",   10), 0);
-/// assert_eq!(non_zero_prefix_len(b"10",   10), 2);
-/// assert_eq!(non_zero_prefix_len(b"10A",  10), 2);
-/// assert_eq!(non_zero_prefix_len(b"010",  10), 3);
-/// assert_eq!(non_zero_prefix_len(b"010A", 10), 3);
-/// assert_eq!(non_zero_prefix_len(b"999999999999999999999999999999", 10), 30);
+/// # use constrs::num::{DecodeRadix, non_zero_prefix_len};
+/// let r = DecodeRadix::P10;
+/// assert_eq!(non_zero_prefix_len(b"",     r), 0);
+/// assert_eq!(non_zero_prefix_len(b"0",    r), 0);
+/// assert_eq!(non_zero_prefix_len(b"00",   r), 0);
+/// assert_eq!(non_zero_prefix_len(b"10",   r), 2);
+/// assert_eq!(non_zero_prefix_len(b"10A",  r), 2);
+/// assert_eq!(non_zero_prefix_len(b"010",  r), 3);
+/// assert_eq!(non_zero_prefix_len(b"010A", r), 3);
+/// assert_eq!(non_zero_prefix_len(b"999999999999999999999999999999", r), 30);
 /// ```
-pub const fn non_zero_prefix_len(s: &[u8], radix: u8) -> usize {
+pub const fn non_zero_prefix_len(s: &[u8], radix: DecodeRadix) -> usize {
     let (start, end) = prefix_span(s, radix);
     if start == end {
         return 0;
@@ -522,35 +1152,21 @@ pub const fn non_zero_prefix_len(s: &[u8], radix: u8) -> usize {
 /// # Examples
 ///
 /// ```rust
-/// # use constrs::num::digit_prefix;
-/// assert_eq!(digit_prefix(b"0rest", 16), Some(0x0));
-/// assert_eq!(digit_prefix(b"9rest", 16), Some(0x9));
-/// assert_eq!(digit_prefix(b"arest", 16), Some(0xA));
-/// assert_eq!(digit_prefix(b"Aaaaa", 16), Some(0xA));
-/// assert_eq!(digit_prefix(b"fbbbb", 16), Some(0xF));
-/// assert_eq!(digit_prefix(b"Fcccc", 16), Some(0xF));
-/// assert_eq!(digit_prefix(b"gdddd", 16), None);
-/// assert_eq!(digit_prefix(b"Geeee", 16), None);
-/// assert_eq!(digit_prefix(b"",      16), None); // empty string
-/// assert_eq!(digit_prefix(b"\0",    16), None); // NUL
+/// # use constrs::num::{DecodeRadix, digit_prefix};
+/// let r = DecodeRadix::P16;
+/// assert_eq!(digit_prefix(b"0rest", r), Some(0x0));
+/// assert_eq!(digit_prefix(b"9rest", r), Some(0x9));
+/// assert_eq!(digit_prefix(b"arest", r), Some(0xA));
+/// assert_eq!(digit_prefix(b"Aaaaa", r), Some(0xA));
+/// assert_eq!(digit_prefix(b"fbbbb", r), Some(0xF));
+/// assert_eq!(digit_prefix(b"Fcccc", r), Some(0xF));
+/// assert_eq!(digit_prefix(b"gdddd", r), None);
+/// assert_eq!(digit_prefix(b"Geeee", r), None);
+/// assert_eq!(digit_prefix(b"",      r), None); // empty string
+/// assert_eq!(digit_prefix(b"\0",    r), None); // NUL
 /// ```
-///
-/// # Panics
-///
-/// The same as [`digit`].
-///
-/// ```rust,should_panic
-/// # use constrs::num::digit_prefix;
-/// digit_prefix(b"0", 37); // panics
-/// ```
-///
-/// ```rust,should_panic
-/// # use constrs::num::digit_prefix;
-/// digit_prefix(b"", 37); // panics
-/// ```
-pub const fn digit_prefix(s: &[u8], radix: u8) -> Option<u8> {
+pub const fn digit_prefix(s: &[u8], radix: DecodeRadix) -> Option<u8> {
     if s.is_empty() {
-        assert_radix(radix); // ensure it panics even if the string is empty
         return None;
     }
     digit(s[0], radix)
@@ -568,19 +1184,27 @@ pub const fn digit_prefix(s: &[u8], radix: u8) -> Option<u8> {
 /// optimize for.  Return the type of input for `digits_u*` functions given the name.
 macro_rules! fn_digits {
     ($ty:ident) => {
+        pub(crate) const TABLE: &[RadixDigits] =
+            &match RadixDigits::convert_inner_array(DecodeRadix::digits_table($ty::BITS as _)) {
+                Ok(v) => v,
+                Err(_) => panic!("invalid table (unreachable)"),
+            };
+
+        // impl RadixDigits {
+        //     /// Convert a given radix to the number of digits associated with the maximum value.
+        //     pub const fn from_radix(radix: DecodeRadix) -> Self {
+        //         TABLE[radix.as_inner() as usize - 2] // tables do not contain the first 2 values
+        //     }
+        // }
+
         /// Return the number of [`digit`]s to decode for the maximum of the input type.
         ///
         /// # Panics
         ///
         /// If the radix is smaller than 2 or larger than 36 as in [`digit`].
-        pub const fn digits(radix: u8) -> u8 {
-            const LEN: u8 = TABLE.len() as u8;
-            match radix {
-                0 | 1 | 37.. => panic_radix(),
-                2 => <$ty>::BITS as u8,
-                3..LEN => TABLE[(radix - 3) as usize],
-                LEN.. => TABLE[TABLE.len() - 1] - 1, // the rest before 36 are the last -1
-            }
+        pub const fn digits(radix: DecodeRadix) -> RadixDigits {
+            // RadixDigits::from_radix(radix)
+            TABLE[radix.as_inner() as usize - 2] // tables do not contain the first 2 values
         }
     };
 }
@@ -592,10 +1216,6 @@ macro_rules! fn_digits {
 // TODO export
 macro_rules! prefix {
     ($ty:ty, $s:expr, $radix:expr $(, $len:expr)? $(,)?) => {{
-        if $s.is_empty() {
-            assert_radix($radix); // ensure it panics even if the string is empty
-        }
-
         let mut total_value: $ty = 0;
         let mut i = 0;
         while i < prefix!(_len: $($len)?, $s) {
@@ -604,7 +1224,7 @@ macro_rules! prefix {
             };
 
             // the following equals `total_value = total_value * radix + digit_value;`
-            let new_total_value = match total_value.checked_mul($radix as $ty) {
+            let new_total_value = match total_value.checked_mul($radix.as_inner() as $ty) {
                 Some(v) => v,
                 None => break,
             };
@@ -626,7 +1246,6 @@ macro_rules! prefix {
 macro_rules! exact_prefix {
     ($ty:ty, $s:expr, $radix:expr, $len:expr $(,)?) => {{
         if $s.len() < $len {
-            assert_radix($radix); // ensure it panics even if the string mismatches the length
             return None;
         }
         let (v, len) = prefix!($ty, $s, $radix, $len);
@@ -641,7 +1260,6 @@ macro_rules! exact_prefix {
 macro_rules! exact {
     ($ty:ty, $s:expr, $radix:expr, $len:expr $(,)?) => {{
         if $s.len() != $len {
-            assert_radix($radix); // ensure it panics even if the string mismatches the length
             return None;
         }
         decode!($s, $radix)
@@ -668,12 +1286,12 @@ macro_rules! decode_fns {
         /// needed, try [`prefix`].
         ///
         /// See [`u8::decode`] for examples.
-        pub const fn decode(s: &[u8], radix: u8) -> Option<$ty> {
+        pub const fn decode(s: &[u8], radix: DecodeRadix) -> Option<$ty> {
             decode!(s, radix)
         }
 
         /// Decode [`digit`]s only if the length of the string is exactly as given (see [`decode`]).
-        pub const fn exact(s: &[u8], radix: u8, len: usize) -> Option<$ty> {
+        pub const fn exact(s: &[u8], radix: DecodeRadix, len: usize) -> Option<$ty> {
             exact!($ty, s, radix, len)
         }
 
@@ -684,12 +1302,12 @@ macro_rules! decode_fns {
         /// input is required to be totally valid use [`decode`].
         ///
         /// See [`u8::prefix`] for examples.
-        pub const fn prefix(s: &[u8], radix: u8) -> ($ty, usize) {
+        pub const fn prefix(s: &[u8], radix: DecodeRadix) -> ($ty, usize) {
             prefix!($ty, s, radix)
         }
 
         /// Decode [`digit`]s only if the size of the string is at least as given (see [`decode`]).
-        pub const fn exact_prefix(s: &[u8], radix: u8, len: usize) -> Option<$ty> {
+        pub const fn exact_prefix(s: &[u8], radix: DecodeRadix, len: usize) -> Option<$ty> {
             exact_prefix!($ty, s, radix, len)
         }
 
@@ -699,7 +1317,7 @@ macro_rules! decode_fns {
         /// is needed, try [`strict_prefix`].
         ///
         /// See [`u8::strict`] for examples.
-        pub const fn strict(s: &[u8], radix: u8) -> Option<$ty> {
+        pub const fn strict(s: &[u8], radix: DecodeRadix) -> Option<$ty> {
             exact(s, radix, digits(radix) as usize)
         }
 
@@ -709,7 +1327,7 @@ macro_rules! decode_fns {
         /// unparsable), if the input is required to be totally valid use [`strict`].
         ///
         /// See [`u8::strict_prefix`] for examples.
-        pub const fn strict_prefix(s: &[u8], radix: u8) -> Option<$ty> {
+        pub const fn strict_prefix(s: &[u8], radix: DecodeRadix) -> Option<$ty> {
             exact_prefix(s, radix, digits(radix) as usize)
         }
     };
@@ -817,48 +1435,57 @@ macro_rules! decode_at_fns {
         /// [`decode`] with a given offset (`start`).
         ///
         /// This is equal to a `split_at(start).1` before calling [`decode`].
-        pub const fn at(s: &[u8], radix: u8, start: usize) -> Option<$ty> {
+        pub const fn at(s: &[u8], radix: DecodeRadix, start: usize) -> Option<$ty> {
             decode(decode_at_fns!(s, start, radix, None), radix)
         }
 
         /// Decode as in [`prefix`] with a given offset (`start`).
         ///
         /// This is equal to a `split_at(start).1` before calling [`prefix`].
-        pub const fn prefix_at(s: &[u8], radix: u8, start: usize) -> ($ty, usize) {
+        pub const fn prefix_at(s: &[u8], radix: DecodeRadix, start: usize) -> ($ty, usize) {
             prefix(decode_at_fns!(s, start, radix, (0, 0)), radix)
         }
 
         /// Decode as in [`exact_prefix`] with a given offset (`start`).
         ///
         /// This is equal to a `split_at(start).1` before calling [`exact_prefix`].
-        pub const fn exact_prefix_at(s: &[u8], radix: u8, start: usize, len: usize) -> Option<$ty> {
+        pub const fn exact_prefix_at(
+            s: &[u8],
+            radix: DecodeRadix,
+            start: usize,
+            len: usize,
+        ) -> Option<$ty> {
             exact_prefix(decode_at_fns!(s, start, radix, None), radix, len)
         }
 
         /// Decode as in [`exact`] with a given offset (`start`).
         ///
         /// This is equal to a `split_at(start).1` before calling [`exact`].
-        pub const fn exact_at(s: &[u8], radix: u8, start: usize, len: usize) -> Option<$ty> {
+        pub const fn exact_at(
+            s: &[u8],
+            radix: DecodeRadix,
+            start: usize,
+            len: usize,
+        ) -> Option<$ty> {
             exact(decode_at_fns!(s, start, radix, None), radix, len)
         }
 
         /// Decode as in [`strict_prefix`] with a given offset (`start`).
         ///
         /// This is equal to a `split_at(start).1` before calling [`strict_prefix`].
-        pub const fn strict_prefix_at(s: &[u8], radix: u8, start: usize) -> Option<$ty> {
+        pub const fn strict_prefix_at(s: &[u8], radix: DecodeRadix, start: usize) -> Option<$ty> {
             strict_prefix(decode_at_fns!(s, start, radix, None), radix)
         }
 
         /// Decode as in [`strict`] with a given offset (`start`).
         ///
         /// This is equal to a `split_at(start).1` before calling [`strict`].
-        pub const fn strict_at(s: &[u8], radix: u8, start: usize) -> Option<$ty> {
+        pub const fn strict_at(s: &[u8], radix: DecodeRadix, start: usize) -> Option<$ty> {
             strict(decode_at_fns!(s, start, radix, None), radix)
         }
     };
     ($s:expr, $start:expr, $radix:expr, $failure:expr) => {{
         let Some((_, s)) = $s.split_at_checked($start) else {
-            assert_radix($radix); // ensure it panics even if the string mismatches the length
             return $failure;
         };
         s
@@ -962,8 +1589,8 @@ pub mod u8 {
     /// The code for encoding bytes. See [`encode`] and [`encode_strict`].
     macro_rules! encode_u8 {
         ($value:ident, $radix:ident, $buf:ident, $print_leading_zeros:tt) => {{
-            let buf_len = match $radix {
-                37.. => panic_radix(),
+            let radix = $radix.as_inner() as u8;
+            let buf_len = match radix {
                 0 => 0, // NOTE before value == 0
                 _ if !$print_leading_zeros && $value == 0 => {
                     $buf[0] = b'0';
@@ -984,7 +1611,7 @@ pub mod u8 {
                     let mut print_zeros = $print_leading_zeros;
 
                     let mut table_i = 0;
-                    let table = ENCODE_TABLES[($radix - 2) as usize];
+                    let table = ENCODE_TABLES[(radix - 2) as usize];
                     while table_i < table.len() {
                         let digit_value = table[table_i];
                         let count = $value / digit_value;
@@ -998,10 +1625,10 @@ pub mod u8 {
                     }
                     buf_i
                 }
-                16..37 => {
+                16.. => {
                     // if radix 16 or larger, 2 digits at max
-                    let count = $value / $radix;
-                    $value %= $radix;
+                    let count = $value / radix;
+                    $value %= radix;
                     if $print_leading_zeros || count != 0 {
                         $buf[0] = encode_digit_unchecked(count);
                         $buf[1] = encode_digit_unchecked($value);
@@ -1050,31 +1677,31 @@ pub mod u8 {
     /// # Examples
     ///
     /// ```rust
-    /// # use constrs::num::u8::encode_strict;
-    /// fn assert_eq(value: u8, radix: u8, result: &str) {
+    /// # use constrs::num::{EncodeRadix, u8::encode_strict};
+    /// fn assert_eq(value: u8, radix: EncodeRadix, result: &str) {
     ///     let mut buf = [0u8; 256];
     ///     assert_eq!(encode_strict(value, radix, &mut buf), result);
     /// }
     ///
-    /// assert_eq(000, 00, "");
-    /// assert_eq(000, 01, &"0".repeat(256));
-    /// assert_eq(001, 01, &"0".repeat(256));
-    /// assert_eq(255, 01, &"0".repeat(256));
-    /// assert_eq(000, 02, "00000000");
-    /// assert_eq(002, 02, "00000010");
-    /// assert_eq(000, 03, "000000");
-    /// assert_eq(000, 04, "0000");
-    /// assert_eq(000, 06, "0000");
-    /// assert_eq(000, 07, "000");
-    /// assert_eq(000, 08, "000");
-    /// assert_eq(000, 09, "000");
-    /// assert_eq(000, 10, "000");
-    /// assert_eq(000, 15, "000");
-    /// assert_eq(000, 16, "00");
-    /// assert_eq(001, 16, "01");
-    /// assert_eq(127, 16, "7f");
+    /// assert_eq(000, EncodeRadix::P0, "");
+    /// assert_eq(000, EncodeRadix::P1, &"0".repeat(256));
+    /// assert_eq(001, EncodeRadix::P1, &"0".repeat(256));
+    /// assert_eq(255, EncodeRadix::P1, &"0".repeat(256));
+    /// assert_eq(000, EncodeRadix::P2, "00000000");
+    /// assert_eq(002, EncodeRadix::P2, "00000010");
+    /// assert_eq(000, EncodeRadix::P3, "000000");
+    /// assert_eq(000, EncodeRadix::P4, "0000");
+    /// assert_eq(000, EncodeRadix::P6, "0000");
+    /// assert_eq(000, EncodeRadix::P7, "000");
+    /// assert_eq(000, EncodeRadix::P8, "000");
+    /// assert_eq(000, EncodeRadix::P9, "000");
+    /// assert_eq(000, EncodeRadix::P10, "000");
+    /// assert_eq(000, EncodeRadix::P15, "000");
+    /// assert_eq(000, EncodeRadix::P16, "00");
+    /// assert_eq(001, EncodeRadix::P16, "01");
+    /// assert_eq(127, EncodeRadix::P16, "7f");
     /// ```
-    pub const fn encode_strict(mut value: u8, radix: u8, buf: &mut [u8]) -> &str {
+    pub const fn encode_strict(mut value: u8, radix: EncodeRadix, buf: &mut [u8]) -> &str {
         // alternatively can print leading zeros based on comparisons with the ENCODE_TABLES and
         // then call encode_u8. This was the previous behavior which was removed since this is
         // simpler.
@@ -1095,20 +1722,20 @@ pub mod u8 {
     /// # Examples
     ///
     /// ```rust
-    /// # use constrs::num::u8::encode;
-    /// fn assert_eq(value: u8, radix: u8, result: &str) {
+    /// # use constrs::num::{EncodeRadix, u8::encode};
+    /// fn assert_eq(value: u8, radix: EncodeRadix, result: &str) {
     ///     let mut buf = [0u8; 256];
     ///     assert_eq!(encode(value, radix, &mut buf), result);
     /// }
     ///
-    /// assert_eq(0, 0, "");
-    /// assert_eq(0, 1, "0");
-    /// assert_eq(1, 1, "00");
-    /// assert_eq(0, 2, "0");
-    /// assert_eq(2, 2, "10");
-    /// assert_eq(127, 16, "7f");
+    /// assert_eq(0, EncodeRadix::P0, "");
+    /// assert_eq(0, EncodeRadix::P1, "0");
+    /// assert_eq(1, EncodeRadix::P1, "00");
+    /// assert_eq(0, EncodeRadix::P2, "0");
+    /// assert_eq(2, EncodeRadix::P2, "10");
+    /// assert_eq(127, EncodeRadix::P16, "7f");
     /// ```
-    pub const fn encode(mut value: u8, radix: u8, buf: &mut [u8]) -> &str {
+    pub const fn encode(mut value: u8, radix: EncodeRadix, buf: &mut [u8]) -> &str {
         encode_u8!(value, radix, buf, false)
     }
 
@@ -1119,29 +1746,31 @@ pub mod u8 {
     /// # Example
     ///
     /// ```rust
-    /// # use constrs::num::u8::prefix;
-    /// assert_eq!(prefix(b"",      10), (000, 0));
-    /// assert_eq!(prefix(b"0",     10), (000, 1));
-    /// assert_eq!(prefix(b"1",     10), (001, 1));
-    /// assert_eq!(prefix(b"10",    10), (010, 2));
-    /// assert_eq!(prefix(b"000",   10), (000, 3));
-    /// assert_eq!(prefix(b"001",   10), (001, 3));
-    /// assert_eq!(prefix(b"009",   10), (009, 3));
-    /// assert_eq!(prefix(b"010",   10), (010, 3));
-    /// assert_eq!(prefix(b"01F",   10), (001, 2));
-    /// assert_eq!(prefix(b"01F",   16), (031, 3));
-    /// assert_eq!(prefix(b"127",   10), (127, 3));
-    /// assert_eq!(prefix(b"254",   10), (254, 3));
-    /// assert_eq!(prefix(b"255",   10), (255, 3));
-    /// assert_eq!(prefix(b"256",   10), (025, 2));
-    /// assert_eq!(prefix(b"1000",  10), (100, 3));
-    /// assert_eq!(prefix(b"01000", 10), (100, 4));
-    /// assert_eq!(prefix(b"\0",    10), (000, 0)); // NUL
-    /// assert_eq!(prefix(b"0x0A",  10), (000, 1));
-    /// assert_eq!(prefix(b"0x0A",  10), (000, 1));
-    /// assert_eq!(prefix(b"%0A",   10), (000, 0));
+    /// # use constrs::num::{DecodeRadix, u8::prefix};
+    /// let dec = DecodeRadix::P10;
+    /// let hex = DecodeRadix::P16;
+    /// assert_eq!(prefix(b"",      dec), (000, 0));
+    /// assert_eq!(prefix(b"0",     dec), (000, 1));
+    /// assert_eq!(prefix(b"1",     dec), (001, 1));
+    /// assert_eq!(prefix(b"10",    dec), (010, 2));
+    /// assert_eq!(prefix(b"000",   dec), (000, 3));
+    /// assert_eq!(prefix(b"001",   dec), (001, 3));
+    /// assert_eq!(prefix(b"009",   dec), (009, 3));
+    /// assert_eq!(prefix(b"010",   dec), (010, 3));
+    /// assert_eq!(prefix(b"01F",   dec), (001, 2));
+    /// assert_eq!(prefix(b"01F",   hex), (031, 3));
+    /// assert_eq!(prefix(b"127",   dec), (127, 3));
+    /// assert_eq!(prefix(b"254",   dec), (254, 3));
+    /// assert_eq!(prefix(b"255",   dec), (255, 3));
+    /// assert_eq!(prefix(b"256",   dec), (025, 2));
+    /// assert_eq!(prefix(b"1000",  dec), (100, 3));
+    /// assert_eq!(prefix(b"01000", dec), (100, 4));
+    /// assert_eq!(prefix(b"\0",    dec), (000, 0)); // NUL
+    /// assert_eq!(prefix(b"0x0A",  dec), (000, 1));
+    /// assert_eq!(prefix(b"0x0A",  dec), (000, 1));
+    /// assert_eq!(prefix(b"%0A",   dec), (000, 0));
     /// ```
-    pub const fn prefix(s: &[u8], radix: u8) -> (u8, usize) {
+    pub const fn prefix(s: &[u8], radix: DecodeRadix) -> (u8, usize) {
         prefix!(u8, s, radix)
     }
 
@@ -1150,30 +1779,32 @@ pub mod u8 {
     /// # Examples
     ///
     /// ```rust
-    /// # use constrs::num::u8::exact_prefix;
-    /// assert_eq!(exact_prefix(b"",      10, 2), None); // less than 2 digits
-    /// assert_eq!(exact_prefix(b"0",     10, 2), None); // less than 2 digits
-    /// assert_eq!(exact_prefix(b"1",     10, 2), None); // less than 2 digits
-    /// assert_eq!(exact_prefix(b"1a",    10, 2), None); // less than 2 valid digits
-    /// assert_eq!(exact_prefix(b"000",   10, 2), Some(00));
-    /// assert_eq!(exact_prefix(b"001",   10, 2), Some(00));
-    /// assert_eq!(exact_prefix(b"009",   10, 2), Some(00));
-    /// assert_eq!(exact_prefix(b"010",   10, 2), Some(01));
-    /// assert_eq!(exact_prefix(b"01F",   10, 2), Some(01));
-    /// assert_eq!(exact_prefix(b"01F",   16, 2), Some(01));
-    /// assert_eq!(exact_prefix(b"127",   10, 2), Some(12));
-    /// assert_eq!(exact_prefix(b"127",   16, 2), Some(18));
-    /// assert_eq!(exact_prefix(b"254",   10, 2), Some(25));
-    /// assert_eq!(exact_prefix(b"255",   10, 2), Some(25));
-    /// assert_eq!(exact_prefix(b"256",   10, 2), Some(25));
-    /// assert_eq!(exact_prefix(b"1000",  10, 2), Some(10));
-    /// assert_eq!(exact_prefix(b"01000", 10, 2), Some(01));
-    /// assert_eq!(exact_prefix(b"\0",    10, 2), None); // NUL
-    /// assert_eq!(exact_prefix(b"0x0A",  10, 2), None);
-    /// assert_eq!(exact_prefix(b"0x0A",  10, 2), None);
-    /// assert_eq!(exact_prefix(b"%0A",   10, 2), None);
+    /// # use constrs::num::{DecodeRadix, u8::exact_prefix};
+    /// let dec = DecodeRadix::P10;
+    /// let hex = DecodeRadix::P16;
+    /// assert_eq!(exact_prefix(b"",      dec, 2), None); // less than 2 digits
+    /// assert_eq!(exact_prefix(b"0",     dec, 2), None); // less than 2 digits
+    /// assert_eq!(exact_prefix(b"1",     dec, 2), None); // less than 2 digits
+    /// assert_eq!(exact_prefix(b"1a",    dec, 2), None); // less than 2 valid digits
+    /// assert_eq!(exact_prefix(b"000",   dec, 2), Some(00));
+    /// assert_eq!(exact_prefix(b"001",   dec, 2), Some(00));
+    /// assert_eq!(exact_prefix(b"009",   dec, 2), Some(00));
+    /// assert_eq!(exact_prefix(b"010",   dec, 2), Some(01));
+    /// assert_eq!(exact_prefix(b"01F",   dec, 2), Some(01));
+    /// assert_eq!(exact_prefix(b"01F",   hex, 2), Some(01));
+    /// assert_eq!(exact_prefix(b"127",   dec, 2), Some(12));
+    /// assert_eq!(exact_prefix(b"127",   hex, 2), Some(18));
+    /// assert_eq!(exact_prefix(b"254",   dec, 2), Some(25));
+    /// assert_eq!(exact_prefix(b"255",   dec, 2), Some(25));
+    /// assert_eq!(exact_prefix(b"256",   dec, 2), Some(25));
+    /// assert_eq!(exact_prefix(b"1000",  dec, 2), Some(10));
+    /// assert_eq!(exact_prefix(b"01000", dec, 2), Some(01));
+    /// assert_eq!(exact_prefix(b"\0",    dec, 2), None); // NUL
+    /// assert_eq!(exact_prefix(b"0x0A",  dec, 2), None);
+    /// assert_eq!(exact_prefix(b"0x0A",  dec, 2), None);
+    /// assert_eq!(exact_prefix(b"%0A",   dec, 2), None);
     /// ```
-    pub const fn exact_prefix(s: &[u8], radix: u8, len: usize) -> Option<u8> {
+    pub const fn exact_prefix(s: &[u8], radix: DecodeRadix, len: usize) -> Option<u8> {
         exact_prefix!(u8, s, radix, len)
     }
 
@@ -1184,28 +1815,30 @@ pub mod u8 {
     /// # Example
     ///
     /// ```rust
-    /// # use constrs::num::u8::decode;
-    /// assert_eq!(decode(b"0",     10), Some(000));
-    /// assert_eq!(decode(b"1",     10), Some(001));
-    /// assert_eq!(decode(b"10",    10), Some(010));
-    /// assert_eq!(decode(b"000",   10), Some(000));
-    /// assert_eq!(decode(b"001",   10), Some(001));
-    /// assert_eq!(decode(b"009",   10), Some(009));
-    /// assert_eq!(decode(b"010",   10), Some(010));
-    /// assert_eq!(decode(b"01F",   10), None);
-    /// assert_eq!(decode(b"01F",   16), Some(031));
-    /// assert_eq!(decode(b"127",   10), Some(127));
-    /// assert_eq!(decode(b"254",   10), Some(254));
-    /// assert_eq!(decode(b"255",   10), Some(255));
-    /// assert_eq!(decode(b"256",   10), None);
-    /// assert_eq!(decode(b"1000",  10), None);
-    /// assert_eq!(decode(b"01000", 10), None);
-    /// assert_eq!(decode(b"\0",    10), None); // NUL
-    /// assert_eq!(decode(b"0x0A",  10), None);
-    /// assert_eq!(decode(b"0x0A",  10), None);
-    /// assert_eq!(decode(b"%0A",   10), None);
+    /// # use constrs::num::{DecodeRadix, u8::decode};
+    /// let dec = DecodeRadix::P10;
+    /// let hex = DecodeRadix::P16;
+    /// assert_eq!(decode(b"0",     dec), Some(000));
+    /// assert_eq!(decode(b"1",     dec), Some(001));
+    /// assert_eq!(decode(b"10",    dec), Some(010));
+    /// assert_eq!(decode(b"000",   dec), Some(000));
+    /// assert_eq!(decode(b"001",   dec), Some(001));
+    /// assert_eq!(decode(b"009",   dec), Some(009));
+    /// assert_eq!(decode(b"010",   dec), Some(010));
+    /// assert_eq!(decode(b"01F",   dec), None);
+    /// assert_eq!(decode(b"01F",   hex), Some(031));
+    /// assert_eq!(decode(b"127",   dec), Some(127));
+    /// assert_eq!(decode(b"254",   dec), Some(254));
+    /// assert_eq!(decode(b"255",   dec), Some(255));
+    /// assert_eq!(decode(b"256",   dec), None);
+    /// assert_eq!(decode(b"1000",  dec), None);
+    /// assert_eq!(decode(b"01000", dec), None);
+    /// assert_eq!(decode(b"\0",    dec), None); // NUL
+    /// assert_eq!(decode(b"0x0A",  dec), None);
+    /// assert_eq!(decode(b"0x0A",  dec), None);
+    /// assert_eq!(decode(b"%0A",   dec), None);
     /// ```
-    pub const fn decode(s: &[u8], radix: u8) -> Option<u8> {
+    pub const fn decode(s: &[u8], radix: DecodeRadix) -> Option<u8> {
         decode!(s, radix)
     }
 
@@ -1214,34 +1847,51 @@ pub mod u8 {
     /// # Examples
     ///
     /// ```rust
-    /// # use constrs::num::u8::exact;
-    /// assert_eq!(exact(b"0",     10, 2), None); // less than 2 digits
-    /// assert_eq!(exact(b"1",     10, 2), None); // less than 2 digits
-    /// assert_eq!(exact(b"1a",    10, 2), None); // less than 2 valid digits
-    /// assert_eq!(exact(b"10",    10, 2), Some(10));
-    /// assert_eq!(exact(b"10",    16, 2), Some(16));
-    /// assert_eq!(exact(b"000",   10, 2), None); // more than 2 digits
-    /// assert_eq!(exact(b"001",   10, 2), None);
-    /// assert_eq!(exact(b"009",   10, 2), None);
-    /// assert_eq!(exact(b"010",   10, 2), None);
-    /// assert_eq!(exact(b"01F",   10, 2), None);
-    /// assert_eq!(exact(b"01F",   16, 2), None);
-    /// assert_eq!(exact(b"127",   10, 2), None);
-    /// assert_eq!(exact(b"254",   10, 2), None);
-    /// assert_eq!(exact(b"255",   10, 2), None);
-    /// assert_eq!(exact(b"256",   10, 2), None);
-    /// assert_eq!(exact(b"1000",  10, 2), None);
-    /// assert_eq!(exact(b"01000", 10, 2), None);
-    /// assert_eq!(exact(b"\0",    10, 2), None); // NUL
-    /// assert_eq!(exact(b"0x0A",  10, 2), None);
-    /// assert_eq!(exact(b"0x0A",  10, 2), None);
-    /// assert_eq!(exact(b"%0A",   10, 2), None);
+    /// # use constrs::num::{DecodeRadix, u8::exact};
+    /// let dec = DecodeRadix::P10;
+    /// let hex = DecodeRadix::P16;
+    /// assert_eq!(exact(b"0",     dec, 2), None); // less than 2 digits
+    /// assert_eq!(exact(b"1",     dec, 2), None); // less than 2 digits
+    /// assert_eq!(exact(b"1a",    dec, 2), None); // less than 2 valid digits
+    /// assert_eq!(exact(b"10",    dec, 2), Some(10));
+    /// assert_eq!(exact(b"10",    hex, 2), Some(16));
+    /// assert_eq!(exact(b"000",   dec, 2), None); // more than 2 digits
+    /// assert_eq!(exact(b"001",   dec, 2), None);
+    /// assert_eq!(exact(b"009",   dec, 2), None);
+    /// assert_eq!(exact(b"010",   dec, 2), None);
+    /// assert_eq!(exact(b"01F",   dec, 2), None);
+    /// assert_eq!(exact(b"01F",   hex, 2), None);
+    /// assert_eq!(exact(b"127",   dec, 2), None);
+    /// assert_eq!(exact(b"254",   dec, 2), None);
+    /// assert_eq!(exact(b"255",   dec, 2), None);
+    /// assert_eq!(exact(b"256",   dec, 2), None);
+    /// assert_eq!(exact(b"1000",  dec, 2), None);
+    /// assert_eq!(exact(b"01000", dec, 2), None);
+    /// assert_eq!(exact(b"\0",    dec, 2), None); // NUL
+    /// assert_eq!(exact(b"0x0A",  dec, 2), None);
+    /// assert_eq!(exact(b"0x0A",  dec, 2), None);
+    /// assert_eq!(exact(b"%0A",   dec, 2), None);
     /// ```
-    pub const fn exact(s: &[u8], radix: u8, len: usize) -> Option<u8> {
+    pub const fn exact(s: &[u8], radix: DecodeRadix, len: usize) -> Option<u8> {
         exact!(u8, s, radix, len)
     }
 
-    const TABLE: &[u8] = &[6, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3];
+    define_valid_items_type! {
+        #[repr(u8)]
+        /// The digits for the each given radix if it formats [`u8::MAX`].
+        pub enum RadixDigits {
+            /// 8, the number of digits for radix of [2](DecodeRadix::P2) ([`u8::BITS`]).
+            P8 = 8,
+            /// 6, the number of digits for radix of [3](DecodeRadix::P3).
+            P6 = 6,
+            /// 4, the number of digits for radices [4](DecodeRadix::P4)..=[6](DecodeRadix::P6).
+            P4 = 4,
+            /// 3, the number of digits for radices [7](DecodeRadix::P7)..=[15](DecodeRadix::P15).
+            P3 = 3,
+            /// 2, the number of digits for radices [16](DecodeRadix::P16)..=[36](DecodeRadix::P36).
+            P2 = 2,
+        }
+    }
 
     fn_digits!(u8);
 
@@ -1252,29 +1902,30 @@ pub mod u8 {
     /// # Example
     ///
     /// ```rust
-    /// # use constrs::num::u8::strict_prefix;
-    /// assert_eq!(strict_prefix(b"00",    16), Some(0x00));
-    /// assert_eq!(strict_prefix(b"01",    16), Some(0x01));
-    /// assert_eq!(strict_prefix(b"09",    16), Some(0x09));
-    /// assert_eq!(strict_prefix(b"0F",    16), Some(0x0F));
-    /// assert_eq!(strict_prefix(b"10",    16), Some(0x10));
-    /// assert_eq!(strict_prefix(b"7F",    16), Some(0x7F));
-    /// assert_eq!(strict_prefix(b"FE",    16), Some(0xFE));
-    /// assert_eq!(strict_prefix(b"FF",    16), Some(0xFF));
-    /// assert_eq!(strict_prefix(b"100",   16), Some(0x10));
-    /// assert_eq!(strict_prefix(b"\0",    16), None); // NUL
-    /// assert_eq!(strict_prefix(b"0",     16), None);
-    /// assert_eq!(strict_prefix(b"010",   16), Some(0x01));
-    /// assert_eq!(strict_prefix(b"",      16), None);
-    /// assert_eq!(strict_prefix(b"0Aaaa", 16), Some(0x0A));
-    /// assert_eq!(strict_prefix(b"0Aaaa", 16), Some(0x0A));
-    /// assert_eq!(strict_prefix(b"0x0A",  16), None);
-    /// assert_eq!(strict_prefix(b"0x0A",  16), None);
-    /// assert_eq!(strict_prefix(b"%0A",   16), None);
+    /// # use constrs::num::{DecodeRadix, u8::strict_prefix};
+    /// let r = DecodeRadix::P16;
+    /// assert_eq!(strict_prefix(b"00",    r), Some(0x00));
+    /// assert_eq!(strict_prefix(b"01",    r), Some(0x01));
+    /// assert_eq!(strict_prefix(b"09",    r), Some(0x09));
+    /// assert_eq!(strict_prefix(b"0F",    r), Some(0x0F));
+    /// assert_eq!(strict_prefix(b"10",    r), Some(0x10));
+    /// assert_eq!(strict_prefix(b"7F",    r), Some(0x7F));
+    /// assert_eq!(strict_prefix(b"FE",    r), Some(0xFE));
+    /// assert_eq!(strict_prefix(b"FF",    r), Some(0xFF));
+    /// assert_eq!(strict_prefix(b"100",   r), Some(0x10));
+    /// assert_eq!(strict_prefix(b"\0",    r), None); // NUL
+    /// assert_eq!(strict_prefix(b"0",     r), None);
+    /// assert_eq!(strict_prefix(b"010",   r), Some(0x01));
+    /// assert_eq!(strict_prefix(b"",      r), None);
+    /// assert_eq!(strict_prefix(b"0Aaaa", r), Some(0x0A));
+    /// assert_eq!(strict_prefix(b"0Aaaa", r), Some(0x0A));
+    /// assert_eq!(strict_prefix(b"0x0A",  r), None);
+    /// assert_eq!(strict_prefix(b"0x0A",  r), None);
+    /// assert_eq!(strict_prefix(b"%0A",   r), None);
     /// ```
     ///
     /// [`u8`]: prim@u8
-    pub const fn strict_prefix(s: &[u8], radix: u8) -> Option<u8> {
+    pub const fn strict_prefix(s: &[u8], radix: DecodeRadix) -> Option<u8> {
         exact_prefix(s, radix, digits(radix) as usize)
     }
 
@@ -1285,28 +1936,29 @@ pub mod u8 {
     /// # Example
     ///
     /// ```rust
-    /// # use constrs::num::u8::strict;
-    /// assert_eq!(strict(b"00",    16), Some(0x00));
-    /// assert_eq!(strict(b"01",    16), Some(0x01));
-    /// assert_eq!(strict(b"09",    16), Some(0x09));
-    /// assert_eq!(strict(b"0F",    16), Some(0x0F));
-    /// assert_eq!(strict(b"10",    16), Some(0x10));
-    /// assert_eq!(strict(b"7F",    16), Some(0x7F));
-    /// assert_eq!(strict(b"FE",    16), Some(0xFE));
-    /// assert_eq!(strict(b"FF",    16), Some(0xFF));
-    /// assert_eq!(strict(b"100",   16), None);
-    /// assert_eq!(strict(b"\0",    16), None); // NUL
-    /// assert_eq!(strict(b"0",     16), None);
-    /// assert_eq!(strict(b"",      16), None);
-    /// assert_eq!(strict(b"0Aaaa", 16), None);
-    /// assert_eq!(strict(b"0Aaaa", 16), None);
-    /// assert_eq!(strict(b"0x0A",  16), None);
-    /// assert_eq!(strict(b"0x0A",  16), None);
-    /// assert_eq!(strict(b"%0A",   16), None);
+    /// # use constrs::num::{DecodeRadix, u8::strict};
+    /// let r = DecodeRadix::P16;
+    /// assert_eq!(strict(b"00",    r), Some(0x00));
+    /// assert_eq!(strict(b"01",    r), Some(0x01));
+    /// assert_eq!(strict(b"09",    r), Some(0x09));
+    /// assert_eq!(strict(b"0F",    r), Some(0x0F));
+    /// assert_eq!(strict(b"10",    r), Some(0x10));
+    /// assert_eq!(strict(b"7F",    r), Some(0x7F));
+    /// assert_eq!(strict(b"FE",    r), Some(0xFE));
+    /// assert_eq!(strict(b"FF",    r), Some(0xFF));
+    /// assert_eq!(strict(b"100",   r), None);
+    /// assert_eq!(strict(b"\0",    r), None); // NUL
+    /// assert_eq!(strict(b"0",     r), None);
+    /// assert_eq!(strict(b"",      r), None);
+    /// assert_eq!(strict(b"0Aaaa", r), None);
+    /// assert_eq!(strict(b"0Aaaa", r), None);
+    /// assert_eq!(strict(b"0x0A",  r), None);
+    /// assert_eq!(strict(b"0x0A",  r), None);
+    /// assert_eq!(strict(b"%0A",   r), None);
     /// ```
     ///
     /// [`u8`]: prim@u8
-    pub const fn strict(s: &[u8], radix: u8) -> Option<u8> {
+    pub const fn strict(s: &[u8], radix: DecodeRadix) -> Option<u8> {
         exact(s, radix, digits(radix) as usize)
     }
 
@@ -1334,29 +1986,29 @@ pub mod i8 {
 pub mod usize {
     use super::*;
 
-    unsigned_int_impls!(usize, isize);
+    #[cfg(target_pointer_width = "16")]
+    pub use super::u16 as back;
+
+    #[cfg(target_pointer_width = "32")]
+    pub use super::u32 as back;
+
+    #[cfg(target_pointer_width = "64")]
+    pub use super::u64 as back;
+
+    pub use back::RadixDigits;
 
     /// Return the number of [`digit`]s to decode for [`usize::MAX`] in a given radix.
     ///
     /// # Panics
     ///
     /// If the radix is smaller than 2 or larger than 36 as in [`digit`].
-    pub const fn digits(radix: u8) -> u8 {
-        #[cfg(target_pointer_width = "16")]
-        {
-            u16::digits(radix)
-        }
-        #[cfg(target_pointer_width = "32")]
-        {
-            u32::digits(radix)
-        }
-        #[cfg(target_pointer_width = "64")]
-        {
-            u64::digits(radix)
-        }
+    pub const fn digits(radix: DecodeRadix) -> RadixDigits {
+        back::digits(radix)
     }
 
     decode_fns!(usize);
+
+    unsigned_int_impls!(usize, isize);
 
     endian_fns!(usize);
 
@@ -1388,7 +2040,26 @@ pub mod u16 {
 
     unsigned_int_impls!(u16, i16);
 
-    const TABLE: &[u8] = &[11, 8, 7, 7, 6, 6, 6, 5, 5, 5, 5, 5, 5];
+    define_valid_items_type! {
+        #[repr(u8)]
+        /// The digits for the each given radix if it formats [`u16::MAX`].
+        pub enum RadixDigits {
+            /// The number of digits for radix of [2](DecodeRadix::P2) ([`u16::BITS`]).
+            P16 = 16,
+            /// The number of digits for radix of [3](DecodeRadix::P3).
+            P11 = 11,
+            /// The number of digits for radix of [4](DecodeRadix::P4).
+            P8 = 8,
+            /// The number of digits for radices of [5](DecodeRadix::P5) & [6](DecodeRadix::P6).
+            P7 = 7,
+            /// The number of digits for radices of [7](DecodeRadix::P7)..=[9](DecodeRadix::P9).
+            P6 = 6,
+            /// The number of digits for radices of [10](DecodeRadix::P10)..=[15](DecodeRadix::P15).
+            P5 = 5,
+            /// The number of digits for radices of [15](DecodeRadix::P15)..=[36](DecodeRadix::P36).
+            P4 = 4,
+        }
+    }
 
     fn_digits!(u16);
 
@@ -1418,9 +2089,34 @@ pub mod u32 {
 
     unsigned_int_impls!(u32, i32);
 
-    const TABLE: &[u8] = &[
-        21, 16, 14, 13, 12, 11, 11, 10, 10, 9, 9, 9, 9, 8, 8, 8, 8, 8, 8, 8, 8,
-    ];
+    define_valid_items_type! {
+        #[repr(u8)]
+        /// The digits for the each given radix if it formats [`u32::MAX`].
+        pub enum RadixDigits {
+            /// The number of digits for radix of [2](DecodeRadix::P2) ([`u32::BITS`]).
+            P32 = 32,
+            /// The number of digits for radix of [3](DecodeRadix::P3).
+            P21 = 21,
+            /// The number of digits for radix of [4](DecodeRadix::P4).
+            P16 = 16,
+            /// The number of digits for radix of [5](DecodeRadix::P5).
+            P14 = 14,
+            /// The number of digits for radix of [6](DecodeRadix::P6).
+            P13 = 13,
+            /// The number of digits for radix of [7](DecodeRadix::P7).
+            P12 = 12,
+            /// The number of digits for radices of [8](DecodeRadix::P8) & [9](DecodeRadix::P9).
+            P11 = 11,
+            /// The number of digits for radices of [10](DecodeRadix::P10) & [11](DecodeRadix::P11).
+            P10 = 10,
+            /// The number of digits for radices of [12](DecodeRadix::P12)..=[15](DecodeRadix::P15).
+            P9 = 9,
+            /// The number of digits for radices of [16](DecodeRadix::P16)..=[23](DecodeRadix::P23).
+            P8 = 8,
+            /// The number of digits for radices of [24](DecodeRadix::P24)..=[36](DecodeRadix::P36).
+            P7 = 7,
+        }
+    }
 
     fn_digits!(u32);
 
@@ -1450,10 +2146,44 @@ pub mod u64 {
 
     unsigned_int_impls!(u64, i64);
 
-    const TABLE: &[u8] = &[
-        41, 32, 28, 25, 23, 22, 21, 20, 19, 18, 18, 17, 17, 16, 16, 16, 16, 15, 15, 15, 15, 14, 14,
-        14, 14, 14, 14, 14,
-    ];
+    define_valid_items_type! {
+        #[repr(u8)]
+        /// The digits for the each given radix if it formats [`u64::MAX`].
+        pub enum RadixDigits {
+            /// The number of digits for radix of [2](DecodeRadix::P2) ([`u64::BITS`]).
+            P64 = 64,
+            /// The number of digits for radix of [3](DecodeRadix::P3).
+            P41 = 41,
+            /// The number of digits for radix of [4](DecodeRadix::P4).
+            P32 = 32,
+            /// The number of digits for radix of [5](DecodeRadix::P5).
+            P28 = 28,
+            /// The number of digits for radix of [6](DecodeRadix::P6).
+            P25 = 25,
+            /// The number of digits for radix of [7](DecodeRadix::P7).
+            P23 = 23,
+            /// The number of digits for radix of [8](DecodeRadix::P8).
+            P22 = 22,
+            /// The number of digits for radix of [9](DecodeRadix::P9).
+            P21 = 21,
+            /// The number of digits for radix of [10](DecodeRadix::P10).
+            P20 = 20,
+            /// The number of digits for radix of [11](DecodeRadix::P11).
+            P19 = 19,
+            /// The number of digits for radices of [12](DecodeRadix::P12) & [13](DecodeRadix::P13).
+            P18 = 18,
+            /// The number of digits for radices of [14](DecodeRadix::P14) & [15](DecodeRadix::P15).
+            P17 = 17,
+            /// The number of digits for radices of [16](DecodeRadix::P16)..=[19](DecodeRadix::P19).
+            P16 = 16,
+            /// The number of digits for radices of [20](DecodeRadix::P20)..=[23](DecodeRadix::P23).
+            P15 = 15,
+            /// The number of digits for radices of [24](DecodeRadix::P24)..=[30](DecodeRadix::P30).
+            P14 = 14,
+            /// The number of digits for radices of [30](DecodeRadix::P30)..=[36](DecodeRadix::P36).
+            P13 = 13,
+        }
+    }
 
     fn_digits!(u64);
 
@@ -1483,10 +2213,56 @@ pub mod u128 {
 
     unsigned_int_impls!(u128, i128);
 
-    const TABLE: &[u8] = &[
-        81, 64, 56, 50, 46, 43, 41, 39, 38, 36, 35, 34, 33, 32, 32, 31, 31, 30, 30, 29, 29, 28, 28,
-        28, 27, 27, 27, 27, 26, 26, 26, 26,
-    ];
+    define_valid_items_type! {
+        #[repr(u8)]
+        /// The digits for the each given radix if it formats [`u128::MAX`].
+        pub enum RadixDigits {
+            /// The number of digits for radix of [2](DecodeRadix::P2) ([`u128::BITS`]).
+            P128 = 128,
+            /// The number of digits for radix of [3](DecodeRadix::P3).
+            P81 = 81,
+            /// The number of digits for radix of [4](DecodeRadix::P4).
+            P64 = 64,
+            /// The number of digits for radix of [5](DecodeRadix::P5).
+            P56 = 56,
+            /// The number of digits for radix of [6](DecodeRadix::P6).
+            P50 = 50,
+            /// The number of digits for radix of [7](DecodeRadix::P7).
+            P46 = 46,
+            /// The number of digits for radix of [8](DecodeRadix::P8).
+            P43 = 43,
+            /// The number of digits for radix of [9](DecodeRadix::P9).
+            P41 = 41,
+            /// The number of digits for radix of [10](DecodeRadix::P10).
+            P39 = 39,
+            /// The number of digits for radix of [11](DecodeRadix::P11).
+            P38 = 38,
+            /// The number of digits for radix of [12](DecodeRadix::P12).
+            P36 = 36,
+            /// The number of digits for radix of [13](DecodeRadix::P13).
+            P35 = 35,
+            /// The number of digits for radix of [14](DecodeRadix::P14).
+            P34 = 34,
+            /// The number of digits for radix of [15](DecodeRadix::P15).
+            P33 = 33,
+            /// The number of digits for radices of [16](DecodeRadix::P16) & [17](DecodeRadix::P17).
+            P32 = 32,
+            /// The number of digits for radices of [18](DecodeRadix::P18) & [19](DecodeRadix::P19).
+            P31 = 31,
+            /// The number of digits for radices of [20](DecodeRadix::P20) & [21](DecodeRadix::P21).
+            P30 = 30,
+            /// The number of digits for radices of [22](DecodeRadix::P22) & [23](DecodeRadix::P23).
+            P29 = 29,
+            /// The number of digits for radices of [24](DecodeRadix::P24)..=[26](DecodeRadix::P26).
+            P28 = 28,
+            /// The number of digits for radices of [27](DecodeRadix::P27)..=[30](DecodeRadix::P30).
+            P27 = 27,
+            /// The number of digits for radices of [31](DecodeRadix::P31)..=[34](DecodeRadix::P34).
+            P26 = 26,
+            /// The number of digits for radices of [35](DecodeRadix::P35) & [36](DecodeRadix::P36).
+            P25 = 25,
+        }
+    }
 
     fn_digits!(u128);
 
@@ -1857,7 +2633,7 @@ mod tests {
             ($r:literal, $v:expr => $s:expr$(,)?) => {
                 {
                     let mut buf = [0u8; 255];
-                    let result = u8::encode($v, $r, &mut buf);
+                    let result = u8::encode($v, const { EncodeRadix::try_from_inner($r).unwrap() }, &mut buf);
                     assert_eq!(result, $s, concat!(
                         stringify!($v),
                         " expected to return ",
@@ -1910,7 +2686,7 @@ mod tests {
         fn test_r2() {
             for i in 0..=255 {
                 let mut buf = [0u8; 8];
-                let result = u8::encode(i, 2, &mut buf);
+                let result = u8::encode(i, EncodeRadix::P2, &mut buf);
                 assert_eq!(result, format!("{i:b}"));
             }
         }
@@ -2069,7 +2845,7 @@ mod tests {
         fn test_r8() {
             for i in 0..=255 {
                 let mut buf = [0u8; 3];
-                let result = u8::encode(i, 8, &mut buf);
+                let result = u8::encode(i, EncodeRadix::P8, &mut buf);
                 assert_eq!(result, format!("{i:o}"));
             }
         }
@@ -2105,7 +2881,7 @@ mod tests {
         fn test_r10() {
             for i in 0..=255 {
                 let mut buf = [0u8; 3];
-                let result = u8::encode(i, 10, &mut buf);
+                let result = u8::encode(i, EncodeRadix::P10, &mut buf);
                 assert_eq!(result, format!("{i}"));
             }
         }
@@ -2242,7 +3018,7 @@ mod tests {
         fn test_r16() {
             for i in 0..=255 {
                 let mut buf = [0u8; 2];
-                let result = u8::encode(i, 16, &mut buf);
+                let result = u8::encode(i, EncodeRadix::P16, &mut buf);
                 assert_eq!(result, format!("{i:x}"));
             }
         }
@@ -2294,6 +3070,28 @@ mod tests {
                 "6c", "6d", "6e", "6f", "6g", "6h", "6i", "6j", "6k", "6l", "6m", "6n", "6o", "6p",
                 "6q", "6r", "6s", "6t", "6u", "6v", "6w", "6x", "6y", "6z", "70", "71", "72", "73",
             );
+        }
+    }
+
+    #[test]
+    fn test_digit_count_matches_bigint() {
+        use num_bigint::BigUint;
+        // less than min must be 1
+        for bits in 0..DecodeRadix::MIN.as_inner() {
+            for radix in DecodeRadix::MIN.as_inner()..=DecodeRadix::MAX.as_inner() {
+                assert_eq!(DecodeRadix::try_from_inner(radix).unwrap().digits(bits), 1);
+            }
+        }
+        // more than min must match 1 and upwards
+        for bits in DecodeRadix::MIN.as_inner()..=255 {
+            for radix in DecodeRadix::MIN.as_inner()..=DecodeRadix::MAX.as_inner() {
+                assert_eq!(
+                    DecodeRadix::try_from_inner(radix).unwrap().digits(bits) as usize,
+                    (BigUint::new_const(2).pow(bits as _) - BigUint::new_const(1))
+                        .to_str_radix(radix as _)
+                        .len()
+                );
+            }
         }
     }
 }

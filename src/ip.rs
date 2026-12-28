@@ -314,8 +314,9 @@ pub mod v4 {
                 $s:ident[$skip:literal..],
                 $radix:literal,
                 |$valid:ident $(: u8)?| $expr:expr $(,)?
-            ) => {
-                match num::u8::at(s, $radix, $skip) {
+            ) => {{
+                let radix = const { num::DecodeRadix::try_from_inner($radix).unwrap() };
+                match num::u8::at(s, radix, $skip) {
                     Some($valid) => $expr,
                     None => {
                         let mut i = $skip;
@@ -325,7 +326,7 @@ pub mod v4 {
                                 e = NonAscii;
                                 break;
                             }
-                            if num::digit(s[i], $radix).is_none() {
+                            if num::digit(s[i], radix).is_none() {
                                 e = NonNumeric;
                                 break;
                             }
@@ -334,7 +335,7 @@ pub mod v4 {
                         Err(e)
                     }
                 }
-            };
+            }};
         }
 
         // if prefixed with 0x parse hex

@@ -102,7 +102,7 @@ pub const fn time(s: &[u8]) -> Result<(u8, u8, u8, &[u8]), TimeError> {
     }
 
     // parse `hh`
-    let Some(hour @ ..=23) = num::u8::exact_prefix(s, 10, 2) else {
+    let Some(hour @ ..=23) = num::u8::exact_prefix(s, num::DecodeRadix::P10, 2) else {
         return Err(HourInvalid);
     };
     // parse `hh:`
@@ -111,7 +111,7 @@ pub const fn time(s: &[u8]) -> Result<(u8, u8, u8, &[u8]), TimeError> {
     };
 
     // parse `hh:mm`
-    let Some(minute @ ..=59) = num::u8::exact_prefix_at(s, 10, 3, 2) else {
+    let Some(minute @ ..=59) = num::u8::exact_prefix_at(s, num::DecodeRadix::P10, 3, 2) else {
         return Err(MinuteInvalid);
     };
 
@@ -124,7 +124,7 @@ pub const fn time(s: &[u8]) -> Result<(u8, u8, u8, &[u8]), TimeError> {
         None => return Ok((hour, minute, second, decimal)),
     }
 
-    let Some(second @ ..=59) = num::u8::exact_prefix_at(s, 10, 6, 2) else {
+    let Some(second @ ..=59) = num::u8::exact_prefix_at(s, num::DecodeRadix::P10, 6, 2) else {
         return Err(SecondInvalid);
     };
 
@@ -135,7 +135,7 @@ pub const fn time(s: &[u8]) -> Result<(u8, u8, u8, &[u8]), TimeError> {
     }
 
     let decimal = i!(s[9..]);
-    if decimal.is_empty() || decimal.len() != num::prefix_len(decimal, 10) {
+    if decimal.is_empty() || decimal.len() != num::prefix_len(decimal, num::DecodeRadix::P10) {
         return Err(DecimalInvalid);
     };
 
@@ -225,7 +225,7 @@ pub const fn datetime(s: &[u8]) -> Result<DateTime<&[u8]>, DateTimeError> {
 /// item is held (the length of the consumed items). Naturally, if the returned length is equal to
 /// the length of the input string, the result is parsed entirely.
 pub const fn year_prefix(s: &[u8]) -> Option<(&[u8], usize)> {
-    let (year_zeros_end, year_len) = num::prefix_span(s, 10);
+    let (year_zeros_end, year_len) = num::prefix_span(s, num::DecodeRadix::P10);
     // if not 4 digits or if the year is 0 (invalid in the standard)
     if year_len < 4 || year_zeros_end == year_len {
         return None;
@@ -242,7 +242,7 @@ macro_rules! last_four_digits_or {
             Some(v) => v,
             None => $v,
         };
-        if let Some($v @ 1..) = num::u16::decode($v, 10) {
+        if let Some($v @ 1..) = num::u16::decode($v, num::DecodeRadix::P10) {
             return { $f };
         }
         $default
@@ -491,7 +491,9 @@ macro_rules! year_week_prefix {
         }
 
         // check exactly two digits after 'W'
-        let Some(week @ 1..=53) = num::u8::exact_prefix_at(s, 10, year_len + 2, 2) else {
+        let Some(week @ 1..=53) =
+            num::u8::exact_prefix_at(s, num::DecodeRadix::P10, year_len + 2, 2)
+        else {
             return Err(YearWeekError::WeekInvalid);
         };
         if week == 53 && !is_weeks_53(non_zero_year) {
@@ -604,7 +606,9 @@ macro_rules! year_month_prefix {
         }
 
         // check exactly two digits after 'W'
-        let Some(month @ 1..=12) = num::u8::exact_prefix_at(s, 10, year_len + 1, 2) else {
+        let Some(month @ 1..=12) =
+            num::u8::exact_prefix_at(s, num::DecodeRadix::P10, year_len + 1, 2)
+        else {
             return Err(YearMonthError::MonthInvalid);
         };
 
@@ -742,7 +746,8 @@ macro_rules! prefix {
         };
 
         // check exactly two digits after '-'
-        let Some(day @ 1..=31) = num::u8::exact_prefix_at(s, 10, len + 1, 2) else {
+        let Some(day @ 1..=31) = num::u8::exact_prefix_at(s, num::DecodeRadix::P10, len + 1, 2)
+        else {
             return Err(DateError::InvalidDay);
         };
         if day > days_in_month(year, month) {
@@ -846,7 +851,7 @@ pub mod u8 {
     /// [`super::year_prefix`] as an [`prim@u8`] with an offset of 1970 (0 is 1970).
     pub const fn year_prefix(s: &[u8]) -> Option<(u8, usize)> {
         // end == len => year is 0
-        let (year, year_len) = num::u16::prefix(s, 10);
+        let (year, year_len) = num::u16::prefix(s, num::DecodeRadix::P10);
         // 2225 is the max: 1970 + u8::MAX
         if year_len < 4 || year < 1970 || year > 2225 {
             return None;
@@ -918,7 +923,7 @@ macro_rules! date_fns_no_offset {
     ($ty:ident) => {
         /// See [`super::year_prefix`].
         pub const fn year_prefix(s: &[u8]) -> Option<($ty, usize)> {
-            let (year, year_len) = num::$ty::prefix(s, 10);
+            let (year, year_len) = num::$ty::prefix(s, num::DecodeRadix::P10);
             // if not 4 digits or if the year is 0 (invalid in the standard)
             if year_len < 4 || year == 0 {
                 return None;

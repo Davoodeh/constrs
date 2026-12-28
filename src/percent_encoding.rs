@@ -18,7 +18,7 @@ const BYTES: usize = 3;
 /// If the buffer is not at least 3 in length, panics.
 pub const fn encode(value: u8, buf: &mut [u8]) -> &str {
     buf[0] = b'%';
-    num::u8::encode_strict(value, 16, i!(mut buf[1..]));
+    num::u8::encode_strict(value, num::EncodeRadix::P16, i!(mut buf[1..]));
     // SAFETY: it's just a % and two hex characters, definitely valid.
     unsafe { core::str::from_utf8_unchecked(i!(buf[..3])) }
 }
@@ -30,7 +30,7 @@ pub const fn prefix(s: &[u8]) -> Option<u8> {
     if s.len() < BYTES || s[0] != b'%' {
         return None;
     }
-    num::u8::exact_prefix_at(s, 16, 1, 2)
+    num::u8::exact_prefix_at(s, num::DecodeRadix::P16, 1, 2)
 }
 
 /// Search for the first substring that matches `%[0-9a-fA-F]{2}` and also decode it.
